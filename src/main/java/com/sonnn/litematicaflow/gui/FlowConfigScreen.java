@@ -1,0 +1,746 @@
+package com.sonnn.litematicaflow.gui;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.function.Consumer;
+import java.util.function.IntConsumer;
+
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.Font;
+import net.minecraft.client.gui.GuiGraphicsExtractor;
+import net.minecraft.client.gui.components.AbstractWidget;
+import net.minecraft.client.gui.narration.NarrationElementOutput;
+import net.minecraft.client.gui.screens.Screen;
+import net.minecraft.client.input.MouseButtonEvent;
+import net.minecraft.network.chat.Component;
+import net.minecraft.util.FormattedCharSequence;
+
+import com.sonnn.litematicaflow.compat.VoxyBridge;
+import com.sonnn.litematicaflow.config.FlowConfig;
+import com.sonnn.litematicaflow.hud.LayerMaterialTracker;
+import com.sonnn.litematicaflow.optimization.FlowOptimizationManager;
+import com.sonnn.litematicaflow.worldbinding.WorldBindingManager;
+
+/**
+ * Modern flat-dark settings UI for Litematica Flow (by Son_n_n):
+ * - Sleek custom-rendered sidebar tabs with large accent chevron & hover tooltips
+ * - Category description banner at top of each tab
+ * - Modern option cards with real pill toggle switches & value badges
+ * - Localized Russian (ru_ru) & English (en_us fallback for all other locales) tooltips
+ * - Live GPU/VRAM/world telemetry bar in footer
+ */
+public class FlowConfigScreen extends Screen {
+    private enum Tab {
+        OPTIMIZATION("litematicaflow.tab.optimization", "litematicaflow.tab.optimization.desc"),
+        WORLD_BINDING("litematicaflow.tab.world_binding", "litematicaflow.tab.world_binding.desc"),
+        SAFE_DIG("litematicaflow.tab.safe_dig", "litematicaflow.tab.safe_dig.desc"),
+        MATERIALS_HUD("litematicaflow.tab.materials_hud", "litematicaflow.tab.materials_hud.desc"),
+        VOXY("litematicaflow.tab.voxy", "litematicaflow.tab.voxy.desc"),
+        EXTRAS("litematicaflow.tab.extras", "litematicaflow.tab.extras.desc");
+
+        final String titleKey;
+        final String descKey;
+
+        Tab(String titleKey, String descKey) {
+            this.titleKey = titleKey;
+            this.descKey = descKey;
+        }
+    }
+
+    private final Screen parent;
+    private Tab activeTab = Tab.OPTIMIZATION;
+    private final List<TooltipCarrier> tooltipCarriers = new ArrayList<>();
+
+    private static final int SIDEBAR_W = 166;
+    private static final int TOP_BAR_H = 44;
+    private static final int BOTTOM_BAR_H = 38;
+
+    private static final int COL_BG = 0xD8090E1A;
+    private static final int COL_SIDEBAR = 0xEB0F172A;
+    private static final int COL_HEADER = 0xF50B1120;
+    private static final int COL_CARD = 0xE0131C2E;
+    private static final int COL_CARD_HOVER = 0xEB1B2840;
+    private static final int COL_BORDER = 0x802A3950;
+    private static final int COL_ACCENT = 0xFF38BDF8;
+    private static final int COL_ACCENT_SOFT = 0x2638BDF8;
+    private static final int COL_ON = 0xFF22C55E;
+    private static final int COL_OFF = 0xFF475569;
+    private static final int COL_TEXT = 0xFFF1F5F9;
+    private static final int COL_MUTED = 0xFF94A3B8;
+
+    public FlowConfigScreen(Screen parent) {
+        super(Component.translatable("litematicaflow.title"));
+        this.parent = parent;
+    }
+
+    @Override
+    protected void init() {
+        clearWidgets();
+        this.tooltipCarriers.clear();
+
+        // Sidebar tabs
+        int tabY = TOP_BAR_H + 14;
+        for (Tab tab : Tab.values()) {
+            SidebarTabWidget tabWidget = new SidebarTabWidget(
+                    10, tabY, SIDEBAR_W - 20, 26,
+                    Component.translatable(tab.titleKey),
+                    Component.translatable(tab.descKey),
+                    tab == this.activeTab,
+                    () -> {
+                        this.activeTab = tab;
+                        rebuildWidgets();
+                    });
+            addRenderableWidget(tabWidget);
+            this.tooltipCarriers.add(tabWidget);
+            tabY += 30;
+        }
+
+        // Content area layout (leaves room for the category description banner)
+        int contentX = SIDEBAR_W + 22;
+        int contentW = Math.min(390, this.width - contentX - 22);
+        int y = TOP_BAR_H + 58;
+        int rowStep = 28;
+
+        FlowConfig cfg = FlowConfig.get();
+
+        switch (this.activeTab) {
+            case OPTIMIZATION -> {
+                addValueCard(contentX, y, contentW,
+                        "litematicaflow.opt.preset", "litematicaflow.opt.preset.desc",
+                        presetLabel(cfg.detectPreset()).getString(),
+                        () -> {
+                            FlowConfig.OptimizationPreset next = switch (cfg.detectPreset()) {
+                                case LOSSLESS -> FlowConfig.OptimizationPreset.BALANCED;
+                                case BALANCED -> FlowConfig.OptimizationPreset.VANILLA;
+                                case VANILLA -> FlowConfig.OptimizationPreset.LOSSLESS;
+                            };
+                            cfg.applyPreset(next);
+                            rebuildWidgets();
+                        });
+                y += rowStep + 4;
+
+                addToggleCard(contentX, y, contentW,
+                        "litematicaflow.opt.smooth_rebuild", "litematicaflow.opt.smooth_rebuild.desc",
+                        cfg.smoothRebuildBudget, v -> {
+                            cfg.smoothRebuildBudget = v;
+                            cfg.save();
+                        });
+                y += rowStep;
+
+                addCycleIntCard(contentX, y, contentW,
+                        "litematicaflow.opt.frame_budget_ms", "litematicaflow.opt.frame_budget_ms.desc",
+                        cfg.rebuildFrameBudgetMs, new int[]{2, 3, 4, 6, 8, 12}, " ms", v -> {
+                            cfg.rebuildFrameBudgetMs = v;
+                            cfg.save();
+                        });
+                y += rowStep;
+
+                addCycleIntCard(contentX, y, contentW,
+                        "litematicaflow.opt.max_immediate", "litematicaflow.opt.max_immediate.desc",
+                        cfg.maxImmediateChunksPerFrame, new int[]{1, 2, 3, 4, 8, 16}, "", v -> {
+                            cfg.maxImmediateChunksPerFrame = v;
+                            cfg.save();
+                        });
+                y += rowStep;
+
+                addToggleCard(contentX, y, contentW,
+                        "litematicaflow.opt.vram_cleanup", "litematicaflow.opt.vram_cleanup.desc",
+                        cfg.losslessVramCleanup, v -> {
+                            cfg.losslessVramCleanup = v;
+                            cfg.save();
+                        });
+                y += rowStep;
+
+                addToggleCard(contentX, y, contentW,
+                        "litematicaflow.opt.skip_off_layer", "litematicaflow.opt.skip_off_layer.desc",
+                        cfg.fastSkipOffLayerChunks, v -> {
+                            cfg.fastSkipOffLayerChunks = v;
+                            cfg.save();
+                        });
+                y += rowStep;
+
+                addCycleIntCard(contentX, y, contentW,
+                        "litematicaflow.opt.block_entity_distance", "litematicaflow.opt.block_entity_distance.desc",
+                        cfg.blockEntityRenderDistanceBlocks, new int[]{0, 32, 48, 64, 96, 128}, "m", v -> {
+                            cfg.blockEntityRenderDistanceBlocks = v;
+                            cfg.save();
+                        });
+            }
+
+            case WORLD_BINDING -> {
+                addToggleCard(contentX, y, contentW,
+                        "litematicaflow.world.enabled", "litematicaflow.world.enabled.desc",
+                        cfg.worldBindingEnabled, v -> {
+                            cfg.worldBindingEnabled = v;
+                            cfg.save();
+                            if (v) {
+                                WorldBindingManager.getInstance().forceReapply(Minecraft.getInstance());
+                            }
+                        });
+                y += rowStep;
+
+                addToggleCard(contentX, y, contentW,
+                        "litematicaflow.world.auto_bind_new", "litematicaflow.world.auto_bind_new.desc",
+                        cfg.autoBindNewSchematics, v -> {
+                            cfg.autoBindNewSchematics = v;
+                            cfg.save();
+                        });
+                y += rowStep;
+
+                addToggleCard(contentX, y, contentW,
+                        "litematicaflow.world.use_hashed_seed", "litematicaflow.world.use_hashed_seed.desc",
+                        cfg.useHashedSeedInFingerprint, v -> {
+                            cfg.useHashedSeedInFingerprint = v;
+                            cfg.save();
+                            WorldBindingManager.getInstance().forceReapply(Minecraft.getInstance());
+                        });
+                y += rowStep;
+
+                addToggleCard(contentX, y, contentW,
+                        "litematicaflow.world.use_scoreboard", "litematicaflow.world.use_scoreboard.desc",
+                        cfg.useScoreboardWorldHint, v -> {
+                            cfg.useScoreboardWorldHint = v;
+                            cfg.save();
+                            WorldBindingManager.getInstance().forceReapply(Minecraft.getInstance());
+                        });
+                y += rowStep;
+
+                String profileVal = cfg.manualWorldProfile == 0 ? "AUTO" : ("#" + cfg.manualWorldProfile);
+                addValueCard(contentX, y, contentW,
+                        "litematicaflow.world.profile", "litematicaflow.world.profile.desc",
+                        profileVal,
+                        () -> {
+                            cfg.manualWorldProfile = (cfg.manualWorldProfile + 1) % 6;
+                            cfg.save();
+                            WorldBindingManager.getInstance().forceReapply(Minecraft.getInstance());
+                            rebuildWidgets();
+                        });
+                y += rowStep + 6;
+
+                int halfW = (contentW - 8) / 2;
+                addActionButton(contentX, y, halfW,
+                        "litematicaflow.world.bind_all", "litematicaflow.world.bind_all.desc", true,
+                        () -> WorldBindingManager.getInstance().bindAllEnabledPlacementsToCurrentWorld(Minecraft.getInstance()));
+
+                addActionButton(contentX + halfW + 8, y, halfW,
+                        "litematicaflow.world.unbind_all", "litematicaflow.world.unbind_all.desc", false,
+                        () -> WorldBindingManager.getInstance().clearAllBindings());
+            }
+
+            case SAFE_DIG -> {
+                addToggleCard(contentX, y, contentW,
+                        "litematicaflow.safedig.enabled", "litematicaflow.safedig.enabled.desc",
+                        cfg.safeDigEnabled, v -> {
+                            cfg.safeDigEnabled = v;
+                            cfg.save();
+                        });
+                y += rowStep;
+
+                addToggleCard(contentX, y, contentW,
+                        "litematicaflow.safedig.strict_state", "litematicaflow.safedig.strict_state.desc",
+                        cfg.safeDigStrictBlockState, v -> {
+                            cfg.safeDigStrictBlockState = v;
+                            cfg.save();
+                        });
+                y += rowStep;
+
+                addToggleCard(contentX, y, contentW,
+                        "litematicaflow.safedig.allow_outside", "litematicaflow.safedig.allow_outside.desc",
+                        cfg.safeDigAllowOutsideSchematic, v -> {
+                            cfg.safeDigAllowOutsideSchematic = v;
+                            cfg.save();
+                        });
+                y += rowStep;
+
+                addToggleCard(contentX, y, contentW,
+                        "litematicaflow.safedig.only_active_layer", "litematicaflow.safedig.only_active_layer.desc",
+                        cfg.safeDigOnlyActiveLayer, v -> {
+                            cfg.safeDigOnlyActiveLayer = v;
+                            cfg.save();
+                        });
+                y += rowStep;
+
+                addToggleCard(contentX, y, contentW,
+                        "litematicaflow.safedig.protect_below_first", "litematicaflow.safedig.protect_below_first.desc",
+                        cfg.safeDigProtectBelowFirstLayer, v -> {
+                            cfg.safeDigProtectBelowFirstLayer = v;
+                            cfg.save();
+                        });
+                y += rowStep;
+
+                addToggleCard(contentX, y, contentW,
+                        "litematicaflow.safedig.show_badge", "litematicaflow.safedig.show_badge.desc",
+                        cfg.safeDigShowHudBadge, v -> {
+                            cfg.safeDigShowHudBadge = v;
+                            cfg.save();
+                        });
+            }
+
+            case MATERIALS_HUD -> {
+                addToggleCard(contentX, y, contentW,
+                        "litematicaflow.hud.enabled", "litematicaflow.hud.enabled.desc",
+                        cfg.materialHudEnabled, v -> {
+                            cfg.materialHudEnabled = v;
+                            cfg.save();
+                            if (v) {
+                                LayerMaterialTracker.getInstance().forceRecomputeNow(Minecraft.getInstance());
+                            }
+                        });
+                y += rowStep;
+
+                addToggleCard(contentX, y, contentW,
+                        "litematicaflow.hud.only_missing", "litematicaflow.hud.only_missing.desc",
+                        cfg.materialHudOnlyMissing, v -> {
+                            cfg.materialHudOnlyMissing = v;
+                            cfg.save();
+                        });
+                y += rowStep;
+
+                addCycleIntCard(contentX, y, contentW,
+                        "litematicaflow.hud.max_rows", "litematicaflow.hud.max_rows.desc",
+                        cfg.materialHudMaxRows, new int[]{6, 8, 10, 12, 16, 20, 25}, "", v -> {
+                            cfg.materialHudMaxRows = v;
+                            cfg.save();
+                        });
+                y += rowStep;
+
+                int opacityPct = Math.round(cfg.materialHudOpacity * 100f);
+                addCycleIntCard(contentX, y, contentW,
+                        "litematicaflow.hud.opacity", "litematicaflow.hud.opacity.desc",
+                        opacityPct, new int[]{40, 55, 72, 85, 95}, "%", v -> {
+                            cfg.materialHudOpacity = v / 100.0f;
+                            cfg.save();
+                        });
+                y += rowStep;
+
+                addValueCard(contentX, y, contentW,
+                        "litematicaflow.hud.position", "litematicaflow.hud.position.desc",
+                        positionLabel(cfg.materialHudPosition).getString(),
+                        () -> {
+                            FlowConfig.HudPosition[] vals = FlowConfig.HudPosition.values();
+                            cfg.materialHudPosition = vals[(cfg.materialHudPosition.ordinal() + 1) % vals.length];
+                            cfg.save();
+                            rebuildWidgets();
+                        });
+            }
+
+            case VOXY -> {
+                String statusStr = Component.translatable(VoxyBridge.isAvailable()
+                        ? "litematicaflow.voxy.status.detected"
+                        : "litematicaflow.voxy.status.missing").getString();
+                addValueCard(contentX, y, contentW,
+                        "litematicaflow.voxy.status", "litematicaflow.tab.voxy.desc",
+                        statusStr, () -> {});
+                y += rowStep + 4;
+
+                addToggleCard(contentX, y, contentW,
+                        "litematicaflow.voxy.enabled", "litematicaflow.voxy.enabled.desc",
+                        cfg.voxyLodIntegrationEnabled, v -> {
+                            cfg.voxyLodIntegrationEnabled = v;
+                            cfg.save();
+                        });
+                y += rowStep;
+
+                addCycleIntCard(contentX, y, contentW,
+                        "litematicaflow.voxy.distance", "litematicaflow.voxy.distance.desc",
+                        cfg.voxyLodRenderDistanceChunks, new int[]{16, 24, 32, 48, 64, 96}, " ch", v -> {
+                            cfg.voxyLodRenderDistanceChunks = v;
+                            cfg.save();
+                        });
+                y += rowStep;
+
+                addToggleCard(contentX, y, contentW,
+                        "litematicaflow.voxy.materials", "litematicaflow.voxy.materials.desc",
+                        cfg.voxyUseLodForMaterials, v -> {
+                            cfg.voxyUseLodForMaterials = v;
+                            cfg.save();
+                        });
+            }
+
+            case EXTRAS -> {
+                addToggleCard(contentX, y, contentW,
+                        "litematicaflow.extra.layer_progress", "litematicaflow.extra.layer_progress.desc",
+                        cfg.extraLayerProgressHud, v -> {
+                            cfg.extraLayerProgressHud = v;
+                            cfg.save();
+                        });
+                y += rowStep;
+
+                addToggleCard(contentX, y, contentW,
+                        "litematicaflow.extra.auto_next_layer", "litematicaflow.extra.auto_next_layer.desc",
+                        cfg.extraAutoAdvanceLayer, v -> {
+                            cfg.extraAutoAdvanceLayer = v;
+                            cfg.save();
+                        });
+                y += rowStep;
+
+                addToggleCard(contentX, y, contentW,
+                        "litematicaflow.extra.container_highlight", "litematicaflow.extra.container_highlight.desc",
+                        cfg.extraContainerHighlight, v -> {
+                            cfg.extraContainerHighlight = v;
+                            cfg.save();
+                        });
+                y += rowStep;
+
+                addToggleCard(contentX, y, contentW,
+                        "litematicaflow.extra.locate_missing_hint", "litematicaflow.extra.locate_missing_hint.desc",
+                        cfg.extraLocateMissingEnabled, v -> {
+                            cfg.extraLocateMissingEnabled = v;
+                            cfg.save();
+                        });
+            }
+        }
+
+        // Modern Done button in bottom bar
+        ActionCardWidget doneBtn = new ActionCardWidget(
+                this.width - 108, this.height - 29, 92, 22,
+                Component.translatable("gui.done"), null, true, this::onClose);
+        addRenderableWidget(doneBtn);
+    }
+
+    private void addToggleCard(int x, int y, int w, String labelKey, String descKey, boolean current, Consumer<Boolean> setter) {
+        ToggleCardWidget widget = new ToggleCardWidget(
+                x, y, w, 24,
+                Component.translatable(labelKey),
+                Component.translatable(descKey),
+                current,
+                () -> {
+                    setter.accept(!current);
+                    rebuildWidgets();
+                });
+        addRenderableWidget(widget);
+        this.tooltipCarriers.add(widget);
+    }
+
+    private void addValueCard(int x, int y, int w, String labelKey, String descKey, String valueText, Runnable onPress) {
+        ValueCardWidget widget = new ValueCardWidget(
+                x, y, w, 24,
+                Component.translatable(labelKey),
+                Component.translatable(descKey),
+                valueText,
+                onPress);
+        addRenderableWidget(widget);
+        this.tooltipCarriers.add(widget);
+    }
+
+    private void addCycleIntCard(int x, int y, int w, String labelKey, String descKey, int current, int[] options, String suffix, IntConsumer setter) {
+        String display = (current == 0 && suffix.equals("m")) ? "OFF" : (current + suffix);
+        addValueCard(x, y, w, labelKey, descKey, display, () -> {
+            int next = options[0];
+            for (int i = 0; i < options.length; i++) {
+                if (options[i] == current) {
+                    next = options[(i + 1) % options.length];
+                    break;
+                }
+            }
+            setter.accept(next);
+            rebuildWidgets();
+        });
+    }
+
+    private void addActionButton(int x, int y, int w, String labelKey, String descKey, boolean primary, Runnable onPress) {
+        ActionCardWidget widget = new ActionCardWidget(
+                x, y, w, 24,
+                Component.translatable(labelKey),
+                Component.translatable(descKey),
+                primary,
+                onPress);
+        addRenderableWidget(widget);
+        this.tooltipCarriers.add(widget);
+    }
+
+    private Component presetLabel(FlowConfig.OptimizationPreset preset) {
+        return switch (preset) {
+            case LOSSLESS -> Component.translatable("litematicaflow.opt.preset.lossless");
+            case BALANCED -> Component.translatable("litematicaflow.opt.preset.balanced");
+            case VANILLA -> Component.translatable("litematicaflow.opt.preset.vanilla");
+        };
+    }
+
+    private Component positionLabel(FlowConfig.HudPosition pos) {
+        return switch (pos) {
+            case TOP_RIGHT -> Component.translatable("litematicaflow.hud.pos.top_right");
+            case TOP_LEFT -> Component.translatable("litematicaflow.hud.pos.top_left");
+            case BOTTOM_RIGHT -> Component.translatable("litematicaflow.hud.pos.bottom_right");
+            case BOTTOM_LEFT -> Component.translatable("litematicaflow.hud.pos.bottom_left");
+        };
+    }
+
+    @Override
+    public void extractRenderState(GuiGraphicsExtractor g, int mouseX, int mouseY, float partialTick) {
+        // Dark glass canvas
+        g.fill(0, 0, this.width, this.height, COL_BG);
+        // Sidebar
+        g.fill(0, TOP_BAR_H, SIDEBAR_W, this.height - BOTTOM_BAR_H, COL_SIDEBAR);
+        g.fill(SIDEBAR_W, TOP_BAR_H, SIDEBAR_W + 1, this.height - BOTTOM_BAR_H, COL_BORDER);
+        // Header
+        g.fill(0, 0, this.width, TOP_BAR_H, COL_HEADER);
+        g.fill(0, TOP_BAR_H - 1, this.width, TOP_BAR_H, COL_ACCENT);
+        // Footer
+        g.fill(0, this.height - BOTTOM_BAR_H, this.width, this.height, COL_HEADER);
+        g.fill(0, this.height - BOTTOM_BAR_H, this.width, this.height - BOTTOM_BAR_H + 1, COL_BORDER);
+
+        // Brand title & author
+        g.text(this.font, Component.translatable("litematicaflow.title"), 16, 10, COL_ACCENT, true);
+        g.text(this.font, Component.translatable("litematicaflow.subtitle"), 16, 24, COL_MUTED, false);
+
+        // Active tab title in top bar
+        int contentX = SIDEBAR_W + 22;
+        int contentW = Math.min(390, this.width - contentX - 22);
+        g.text(this.font, Component.translatable(this.activeTab.titleKey), contentX, 17, COL_TEXT, true);
+
+        // Category description banner card right below the header
+        int bannerY = TOP_BAR_H + 10;
+        int bannerH = 38;
+        g.fill(contentX, bannerY, contentX + contentW, bannerY + bannerH, 0xCC111C30);
+        g.fill(contentX, bannerY, contentX + 3, bannerY + bannerH, COL_ACCENT);
+        drawBorder(g, contentX, bannerY, contentW, bannerH, COL_BORDER);
+
+        Component catDesc = Component.translatable(this.activeTab.descKey);
+        List<FormattedCharSequence> descLines = this.font.split(catDesc, contentW - 18);
+        int lineY = bannerY + (descLines.size() <= 1 ? 15 : 9);
+        for (int i = 0; i < Math.min(2, descLines.size()); i++) {
+            g.text(this.font, descLines.get(i), contentX + 10, lineY + i * 11, 0xFFCBD5E1, false);
+        }
+
+        // Live telemetry in footer
+        FlowOptimizationManager opt = FlowOptimizationManager.getInstance();
+        String worldShort = WorldBindingManager.getInstance().getShortFingerprintDisplay(Minecraft.getInstance());
+        String telemetry = String.format("GPU Chunks: %d  ·  VRAM Freed: %d  ·  Queue: %d  ·  World: %s",
+                opt.getLastActiveGpuUploaders(),
+                opt.getTotalBuffersFreed(),
+                opt.getLastQueuedRebuilds(),
+                worldShort);
+        g.text(this.font, telemetry, 16, this.height - 22, COL_MUTED, false);
+
+        // Render all custom widgets
+        super.extractRenderState(g, mouseX, mouseY, partialTick);
+
+        // Render hovered tooltip box on top
+        Component hoveredTooltip = null;
+        for (TooltipCarrier carrier : this.tooltipCarriers) {
+            if (carrier.isHoveredAt(mouseX, mouseY) && carrier.getTooltipText() != null) {
+                hoveredTooltip = carrier.getTooltipText();
+                break;
+            }
+        }
+        if (hoveredTooltip != null) {
+            renderFloatingTooltip(g, hoveredTooltip, mouseX, mouseY);
+        }
+    }
+
+    private void renderFloatingTooltip(GuiGraphicsExtractor g, Component tooltip, int mouseX, int mouseY) {
+        int maxW = Math.min(250, this.width - 24);
+        List<FormattedCharSequence> lines = this.font.split(tooltip, maxW - 14);
+        int boxW = 0;
+        for (FormattedCharSequence line : lines) {
+            boxW = Math.max(boxW, this.font.width(line));
+        }
+        boxW += 16;
+        int boxH = lines.size() * 11 + 12;
+
+        int tx = mouseX + 12;
+        int ty = mouseY + 12;
+        if (tx + boxW > this.width - 8) {
+            tx = mouseX - boxW - 10;
+        }
+        if (tx < 8) {
+            tx = 8;
+        }
+        if (ty + boxH > this.height - BOTTOM_BAR_H - 4) {
+            ty = mouseY - boxH - 10;
+        }
+        if (ty < TOP_BAR_H + 4) {
+            ty = TOP_BAR_H + 4;
+        }
+
+        g.fill(tx, ty, tx + boxW, ty + boxH, 0xF50B1120);
+        drawBorder(g, tx, ty, boxW, boxH, COL_ACCENT);
+        for (int i = 0; i < lines.size(); i++) {
+            g.text(this.font, lines.get(i), tx + 8, ty + 6 + i * 11, COL_TEXT, false);
+        }
+    }
+
+    private static void drawBorder(GuiGraphicsExtractor g, int x, int y, int w, int h, int color) {
+        g.fill(x, y, x + w, y + 1, color);
+        g.fill(x, y + h - 1, x + w, y + h, color);
+        g.fill(x, y, x + 1, y + h, color);
+        g.fill(x + w - 1, y, x + w, y + h, color);
+    }
+
+    /**
+     * Draws a crisp, larger right-pointing chevron arrow (7x11 px) for the active sidebar category.
+     */
+    private static void drawLargeArrow(GuiGraphicsExtractor g, int x, int centerY, int color) {
+        // 5-column filled triangle pointing right: height 9px (much clearer than a tiny font glyph)
+        for (int col = 0; col < 5; col++) {
+            int halfH = 4 - col;
+            g.fill(x + col, centerY - halfH, x + col + 1, centerY + halfH + 1, color);
+        }
+    }
+
+    @Override
+    public void onClose() {
+        FlowConfig.get().save();
+        if (this.minecraft != null) {
+            this.minecraft.setScreenAndShow(this.parent);
+        }
+    }
+
+    private interface TooltipCarrier {
+        boolean isHoveredAt(int mouseX, int mouseY);
+        Component getTooltipText();
+    }
+
+    private abstract class BaseFlowWidget extends AbstractWidget implements TooltipCarrier {
+        protected final Component tooltip;
+        protected final Runnable onPress;
+
+        protected BaseFlowWidget(int x, int y, int w, int h, Component message, Component tooltip, Runnable onPress) {
+            super(x, y, w, h, message);
+            this.tooltip = tooltip;
+            this.onPress = onPress;
+        }
+
+        @Override
+        public void onClick(MouseButtonEvent event, boolean doubleClick) {
+            if (this.onPress != null) {
+                playButtonClickSound(Minecraft.getInstance().getSoundManager());
+                this.onPress.run();
+            }
+        }
+
+        @Override
+        protected void updateWidgetNarration(NarrationElementOutput narration) {}
+
+        @Override
+        public boolean isHoveredAt(int mouseX, int mouseY) {
+            return mouseX >= getX() && mouseX <= getX() + getWidth()
+                    && mouseY >= getY() && mouseY <= getY() + getHeight();
+        }
+
+        @Override
+        public Component getTooltipText() {
+            return this.tooltip;
+        }
+    }
+
+    private final class SidebarTabWidget extends BaseFlowWidget {
+        private final boolean selected;
+
+        SidebarTabWidget(int x, int y, int w, int h, Component title, Component desc, boolean selected, Runnable onPress) {
+            super(x, y, w, h, title, desc, onPress);
+            this.selected = selected;
+        }
+
+        @Override
+        protected void extractWidgetRenderState(GuiGraphicsExtractor g, int mouseX, int mouseY, float partialTick) {
+            int x = getX(), y = getY(), w = getWidth(), h = getHeight();
+            boolean hovered = isHovered();
+
+            int bg = selected ? 0xE616263E : (hovered ? 0xCC132036 : 0x00000000);
+            if (bg != 0) {
+                g.fill(x, y, x + w, y + h, bg);
+            }
+            if (selected) {
+                // Bright left accent bar + larger pixel-crisp arrow
+                g.fill(x, y + 2, x + 3, y + h - 2, COL_ACCENT);
+                drawBorder(g, x, y, w, h, 0x8838BDF8);
+                drawLargeArrow(g, x + 9, y + h / 2, COL_ACCENT);
+                g.text(FlowConfigScreen.this.font, getMessage(), x + 20, y + (h - 8) / 2, COL_TEXT, true);
+            } else {
+                if (hovered) {
+                    drawBorder(g, x, y, w, h, COL_BORDER);
+                }
+                g.text(FlowConfigScreen.this.font, getMessage(), x + 14, y + (h - 8) / 2, hovered ? COL_TEXT : COL_MUTED, false);
+            }
+        }
+    }
+
+    private final class ToggleCardWidget extends BaseFlowWidget {
+        private final boolean value;
+
+        ToggleCardWidget(int x, int y, int w, int h, Component label, Component desc, boolean value, Runnable onPress) {
+            super(x, y, w, h, label, desc, onPress);
+            this.value = value;
+        }
+
+        @Override
+        protected void extractWidgetRenderState(GuiGraphicsExtractor g, int mouseX, int mouseY, float partialTick) {
+            int x = getX(), y = getY(), w = getWidth(), h = getHeight();
+            boolean hovered = isHovered();
+
+            g.fill(x, y, x + w, y + h, hovered ? COL_CARD_HOVER : COL_CARD);
+            drawBorder(g, x, y, w, h, hovered ? COL_ACCENT : COL_BORDER);
+
+            Font font = FlowConfigScreen.this.font;
+            g.text(font, getMessage(), x + 10, y + (h - 8) / 2, COL_TEXT, false);
+
+            // Modern pill toggle switch on the right
+            int swW = 30;
+            int swH = 14;
+            int swX = x + w - swW - 10;
+            int swY = y + (h - swH) / 2;
+            g.fill(swX, swY, swX + swW, swY + swH, value ? COL_ON : COL_OFF);
+            int knobX = value ? (swX + swW - 12) : (swX + 2);
+            g.fill(knobX, swY + 2, knobX + 10, swY + swH - 2, 0xFFF8FAFC);
+        }
+    }
+
+    private final class ValueCardWidget extends BaseFlowWidget {
+        private final String valueText;
+
+        ValueCardWidget(int x, int y, int w, int h, Component label, Component desc, String valueText, Runnable onPress) {
+            super(x, y, w, h, label, desc, onPress);
+            this.valueText = valueText;
+        }
+
+        @Override
+        protected void extractWidgetRenderState(GuiGraphicsExtractor g, int mouseX, int mouseY, float partialTick) {
+            int x = getX(), y = getY(), w = getWidth(), h = getHeight();
+            boolean hovered = isHovered();
+
+            g.fill(x, y, x + w, y + h, hovered ? COL_CARD_HOVER : COL_CARD);
+            drawBorder(g, x, y, w, h, hovered ? COL_ACCENT : COL_BORDER);
+
+            Font font = FlowConfigScreen.this.font;
+            g.text(font, getMessage(), x + 10, y + (h - 8) / 2, COL_TEXT, false);
+
+            // Cyan value pill on the right
+            int valW = font.width(valueText) + 12;
+            int pillX = x + w - valW - 8;
+            int pillY = y + 4;
+            int pillH = h - 8;
+            g.fill(pillX, pillY, pillX + valW, pillY + pillH, COL_ACCENT_SOFT);
+            drawBorder(g, pillX, pillY, valW, pillH, 0x8838BDF8);
+            g.text(font, valueText, pillX + 6, pillY + (pillH - 8) / 2, COL_ACCENT, false);
+        }
+    }
+
+    private final class ActionCardWidget extends BaseFlowWidget {
+        private final boolean primary;
+
+        ActionCardWidget(int x, int y, int w, int h, Component label, Component desc, boolean primary, Runnable onPress) {
+            super(x, y, w, h, label, desc, onPress);
+            this.primary = primary;
+        }
+
+        @Override
+        protected void extractWidgetRenderState(GuiGraphicsExtractor g, int mouseX, int mouseY, float partialTick) {
+            int x = getX(), y = getY(), w = getWidth(), h = getHeight();
+            boolean hovered = isHovered();
+
+            int bg = primary
+                    ? (hovered ? 0xFF0EA5E9 : 0xFF0284C7)
+                    : (hovered ? COL_CARD_HOVER : COL_CARD);
+            int border = primary ? COL_ACCENT : (hovered ? COL_ACCENT : COL_BORDER);
+
+            g.fill(x, y, x + w, y + h, bg);
+            drawBorder(g, x, y, w, h, border);
+
+            Font font = FlowConfigScreen.this.font;
+            int textW = font.width(getMessage());
+            g.text(font, getMessage(), x + (w - textW) / 2, y + (h - 8) / 2, COL_TEXT, primary);
+        }
+    }
+}

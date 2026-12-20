@@ -1,0 +1,23 @@
+{
+  "required": true,
+  "minVersion": "0.8",
+  "package": "com.sonnn.litematicaflow.mixin",
+  "compatibilityLevel": "JAVA_25",
+  "client": [
+    "WorldRendererSchematicMixin",
+    "ChunkRenderDispatcherLitematicaMixin",
+    "ChunkRenderDispatcherLitematicaInvoker",
+    "ChunkRendererSchematicVboMixin",
+    "ChunkRendererSchematicVboInvoker",
+    "ChunkCacheSchematicMixin",
+    "SchematicPlacementManagerMixin",
+    "ChunkRenderGpuUploaderAccessor",
+    "ChunkRenderGpuDispatcherAccessor",
+    "MultiPlayerGameModeMixin",
+    "ClientPacketListenerMixin",
+    "AbstractContainerScreenMixin"
+  ],
+  "injectors": {
+    "defaultRequire": 1
+  }
+}

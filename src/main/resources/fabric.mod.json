@@ -1,0 +1,35 @@
+{
+  "schemaVersion": 1,
+  "id": "litematicaflow",
+  "version": "${version}",
+  "name": "Litematica Flow",
+  "description": "Lossless large-schematic optimization, multi-overworld schematic binding, safe-dig cleanup mode, layer material HUD, and quality-of-life tools for Litematica.",
+  "authors": [
+    "Son_n_n"
+  ],
+  "contact": {},
+  "license": "MIT",
+  "environment": "client",
+  "entrypoints": {
+    "client": [
+      "com.sonnn.litematicaflow.LitematicaFlowMod"
+    ],
+    "modmenu": [
+      "com.sonnn.litematicaflow.compat.ModMenuCompat"
+    ]
+  },
+  "mixins": [
+    "litematicaflow.mixins.json"
+  ],
+  "depends": {
+    "fabricloader": ">=0.19.5",
+    "minecraft": "~26.3",
+    "java": ">=25",
+    "fabric-api": "*",
+    "malilib": "*",
+    "litematica": "*"
+  },
+  "suggests": {
+    "modmenu": "*"
+  }
+}
