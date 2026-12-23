@@ -4,6 +4,7 @@ import java.util.ArrayDeque;
 import java.util.HashMap;
 import java.util.Map;
 
+import fi.dy.masa.malilib.util.GuiUtils;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.screens.inventory.AbstractContainerScreen;
 import net.minecraft.client.player.LocalPlayer;
@@ -15,10 +16,10 @@ import net.minecraft.world.item.ItemStack;
 /**
  * Purely client-side container observer: pairs the player's right-click on a container block
  * (from useItemOn RETURN) with the opened container screen and saves its contents to StorageIndex.
- * Zero extra packets sent!
+ * Updates both while open (once items arrive from the server) and on close. Zero extra packets sent!
  */
 public final class ContainerObserver {
-    private static final long PENDING_TIMEOUT_MS = 3000L;
+    private static final long PENDING_TIMEOUT_MS = 4000L;
     private static final int MAX_PENDING = 4;
 
     private record Pending(BlockPos pos, long at) {}
@@ -28,6 +29,7 @@ public final class ContainerObserver {
     private static BlockPos activePos = null;
     private static String activeScope = null;
     private static int activeContainerSlots = 0;
+    private static int liveSaveTicks = 0;
 
     private ContainerObserver() {}
 
@@ -65,16 +67,11 @@ public final class ContainerObserver {
             return;
         }
 
-        if (mc.gui == null) {
-            return;
-        }
-
-        var screen = fi.dy.masa.malilib.util.GuiUtils.getCurrentScreen();
+        var screen = GuiUtils.getCurrentScreen();
         if (screen instanceof AbstractContainerScreen<?> containerScreen) {
             AbstractContainerMenu menu = containerScreen.getMenu();
             if (menu != activeMenu) {
-                // Save previous container if switching directly
-                saveActiveSnapshot();
+                saveActiveSnapshot(true);
                 if (!PENDING.isEmpty()) {
                     Pending last = PENDING.pollLast();
                     PENDING.clear();
@@ -84,21 +81,27 @@ public final class ContainerObserver {
                         activeScope = StorageIndex.currentScope(mc);
                         // Player inventory is always the last 36 slots (27 main + 9 hotbar)
                         activeContainerSlots = Math.max(0, menu.slots.size() - 36);
+                        liveSaveTicks = 0;
                     }
                 }
+            } else if (activeMenu != null && ++liveSaveTicks >= 10) {
+                liveSaveTicks = 0;
+                // Periodically persist once server sends container contents
+                saveActiveSnapshot(false);
             }
         } else if (activeMenu != null) {
-            saveActiveSnapshot();
+            saveActiveSnapshot(true);
             clearActive();
+            StorageSearch.getInstance().refreshNow(mc);
         }
     }
 
     public static void saveAndClearActive() {
-        saveActiveSnapshot();
+        saveActiveSnapshot(true);
         clearActive();
     }
 
-    private static void saveActiveSnapshot() {
+    private static void saveActiveSnapshot(boolean allowEmptyOverwrite) {
         if (activeMenu == null || activePos == null || activeScope == null || activeContainerSlots <= 0) {
             return;
         }
@@ -110,7 +113,9 @@ public final class ContainerObserver {
                 StorageIndex.addStackCounts(counts, stack);
             }
         }
-        StorageIndex.getInstance().update(activeScope, activePos, counts);
+        if (allowEmptyOverwrite || !counts.isEmpty()) {
+            StorageIndex.getInstance().update(activeScope, activePos, counts);
+        }
     }
 
     private static void clearActive() {
@@ -118,5 +123,6 @@ public final class ContainerObserver {
         activePos = null;
         activeScope = null;
         activeContainerSlots = 0;
+        liveSaveTicks = 0;
     }
 }

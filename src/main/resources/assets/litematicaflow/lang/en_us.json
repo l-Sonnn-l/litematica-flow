@@ -113,6 +113,8 @@
   "litematicaflow.chest.highlight_slots.desc": "Highlights matching slots inside chests, including shulker boxes & bundles.",
   "litematicaflow.chest.item_frames": "Scan Item Frames on Containers",
   "litematicaflow.chest.item_frames.desc": "Reads item frames attached to containers (client-side only).",
+  "litematicaflow.chest.show_labels": "Floating Item Name Labels",
+  "litematicaflow.chest.show_labels.desc": "Shows colored item names floating above highlighted chests.",
   "litematicaflow.chest.glow": "Highlight Glow Strength",
   "litematicaflow.chest.glow.desc": "Intensity of the glowing container highlight.",
   "litematicaflow.chest.toggle_now": "Toggle Highlights Now (U)",

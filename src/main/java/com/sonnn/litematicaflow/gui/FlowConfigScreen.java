@@ -252,6 +252,9 @@ public class FlowConfigScreen extends Screen {
                 addToggleCard(contentX, y, contentW, "litematicaflow.chest.item_frames", "litematicaflow.chest.item_frames.desc",
                         cfg.chestFinderScanItemFrames, v -> { cfg.chestFinderScanItemFrames = v; cfg.save(); });
                 y += rowStep;
+                addToggleCard(contentX, y, contentW, "litematicaflow.chest.show_labels", "litematicaflow.chest.show_labels.desc",
+                        cfg.chestFinderShowLabels, v -> { cfg.chestFinderShowLabels = v; cfg.save(); });
+                y += rowStep;
                 addCycleIntCard(contentX, y, contentW, "litematicaflow.chest.glow", "litematicaflow.chest.glow.desc",
                         cfg.chestFinderGlowStrength, new int[]{30, 50, 75, 100}, "%", v -> { cfg.chestFinderGlowStrength = v; cfg.save(); });
                 y += rowStep + 6;
@@ -465,27 +468,49 @@ public class FlowConfigScreen extends Screen {
 
     @Override
     public void extractRenderState(GuiGraphicsExtractor g, int mouseX, int mouseY, float partialTick) {
-        g.fill(0, 0, this.width, this.height, COL_BG);
-        g.fill(0, TOP_BAR_H, SIDEBAR_W, this.height - BOTTOM_BAR_H, COL_SIDEBAR);
-        g.fill(SIDEBAR_W, TOP_BAR_H, SIDEBAR_W + 1, this.height - BOTTOM_BAR_H, COL_BORDER);
-        g.fill(0, 0, this.width, TOP_BAR_H, COL_HEADER);
-        g.fill(0, TOP_BAR_H - 1, this.width, TOP_BAR_H, COL_ACCENT);
-        g.fill(0, this.height - BOTTOM_BAR_H, this.width, this.height, COL_HEADER);
-        g.fill(0, this.height - BOTTOM_BAR_H, this.width, this.height - BOTTOM_BAR_H + 1, COL_BORDER);
+        // Clean modern translucent dark-slate window frame
+        g.fill(0, 0, this.width, this.height, 0xCC060911);
+        g.fill(0, 0, this.width, TOP_BAR_H, 0xFA0B1220);
+        // Subtle cyan accent line under header
+        g.fill(0, TOP_BAR_H - 1, this.width, TOP_BAR_H, 0xBB38BDF8);
+        g.fill(0, TOP_BAR_H, this.width, TOP_BAR_H + 2, 0x2238BDF8);
 
-        g.text(this.font, Component.translatable("litematicaflow.title"), 14, 10, COL_ACCENT, true);
-        g.text(this.font, Component.translatable("litematicaflow.subtitle"), 14, 23, COL_MUTED, false);
+        // Modern sidebar
+        g.fill(0, TOP_BAR_H, SIDEBAR_W, this.height - BOTTOM_BAR_H, 0xF20D1526);
+        g.fill(SIDEBAR_W, TOP_BAR_H, SIDEBAR_W + 1, this.height - BOTTOM_BAR_H, 0x9924344D);
+
+        // Modern footer bar
+        g.fill(0, this.height - BOTTOM_BAR_H, this.width, this.height, 0xFA0B1220);
+        g.fill(0, this.height - BOTTOM_BAR_H, this.width, this.height - BOTTOM_BAR_H + 1, 0x7724344D);
+
+        // Miniature vector Flow logo badge beside title
+        int lx = 12, ly = 11;
+        g.fill(lx, ly, lx + 18, ly + 18, 0xFF0E1F38);
+        drawBorder(g, lx, ly, 18, 18, COL_ACCENT);
+        g.fill(lx + 4, ly + 4, lx + 14, ly + 6, 0xFFBAE6FD);
+        g.fill(lx + 3, ly + 8, lx + 15, ly + 10, COL_ACCENT);
+        g.fill(lx + 5, ly + 12, lx + 13, ly + 14, 0xFF0EA5E9);
+
+        g.text(this.font, Component.translatable("litematicaflow.title"), 36, 10, COL_TEXT, true);
+        g.text(this.font, Component.translatable("litematicaflow.subtitle"), 36, 22, COL_MUTED, false);
 
         int contentX = SIDEBAR_W + 20;
         int contentW = Math.min(410, this.width - contentX - 20);
         g.text(this.font, Component.translatable(this.activeTab.titleKey), contentX, 16, COL_TEXT, true);
+        // Subtle pill badge showing version
+        String verTag = "v2.1 · 26.3";
+        int verW = this.font.width(verTag) + 10;
+        int vx = this.width - verW - 14;
+        g.fill(vx, 12, vx + verW, 28, 0x2638BDF8);
+        drawBorder(g, vx, 12, verW, 16, 0x8838BDF8);
+        g.text(this.font, verTag, vx + 5, 16, COL_ACCENT, false);
 
-        // Category description banner
+        // Category description banner (sleek soft card with left glow stripe)
         int bannerY = TOP_BAR_H + 8;
         int bannerH = 38;
-        g.fill(contentX, bannerY, contentX + contentW, bannerY + bannerH, 0xCC111C30);
-        g.fill(contentX, bannerY, contentX + 3, bannerY + bannerH, COL_ACCENT);
-        drawBorder(g, contentX, bannerY, contentW, bannerH, COL_BORDER);
+        g.fill(contentX, bannerY, contentX + contentW, bannerY + bannerH, 0xD8121E33);
+        g.fill(contentX, bannerY + 4, contentX + 3, bannerY + bannerH - 4, COL_ACCENT);
+        drawBorder(g, contentX, bannerY, contentW, bannerH, 0x7729405E);
 
         Component catDesc = Component.translatable(this.activeTab.descKey);
         List<FormattedCharSequence> descLines = this.font.split(catDesc, contentW - 18);
@@ -547,6 +572,11 @@ public class FlowConfigScreen extends Screen {
         g.fill(x, y + h - 1, x + w, y + h, color);
         g.fill(x, y, x + 1, y + h, color);
         g.fill(x + w - 1, y, x + w, y + h, color);
+        // Subtle modern corner accents
+        g.fill(x, y, x + 1, y + 1, 0xFF0A101D);
+        g.fill(x + w - 1, y, x + w, y + 1, 0xFF0A101D);
+        g.fill(x, y + h - 1, x + 1, y + h, 0xFF0A101D);
+        g.fill(x + w - 1, y + h - 1, x + w, y + h, 0xFF0A101D);
     }
 
     private static void drawLargeArrow(GuiGraphicsExtractor g, int x, int centerY, int color) {

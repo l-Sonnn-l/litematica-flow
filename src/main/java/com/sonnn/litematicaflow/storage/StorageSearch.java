@@ -18,13 +18,16 @@ import com.sonnn.litematicaflow.hud.LayerMaterialTracker;
 /**
  * Matches remembered containers & attached item frames within chestFinderRange (up to 256 blocks)
  * against materials currently missing from the active Litematica layer.
- * Items the player already has enough of in their inventory are skipped automatically.
+ * Stores both item color and display name so StorageHighlightRenderer draws matching glowing bands
+ * AND floating colored text labels right above each container (just like the reference screenshot).
  */
 public final class StorageSearch {
+    public record MatchEntry(int color, String label) {}
+
     private static final StorageSearch INSTANCE = new StorageSearch();
 
-    private boolean active = false;
-    private Map<BlockPos, List<Integer>> matches = Collections.emptyMap();
+    private boolean active = true;
+    private Map<BlockPos, List<MatchEntry>> matches = Collections.emptyMap();
     private Map<String, Integer> activeItemColors = Collections.emptyMap();
     private int refreshTicks = 0;
 
@@ -54,7 +57,7 @@ public final class StorageSearch {
         }
     }
 
-    public Map<BlockPos, List<Integer>> getMatches() {
+    public Map<BlockPos, List<MatchEntry>> getMatches() {
         return this.active ? this.matches : Collections.emptyMap();
     }
 
@@ -71,7 +74,7 @@ public final class StorageSearch {
             this.activeItemColors = Collections.emptyMap();
             return;
         }
-        if (++this.refreshTicks >= 20) {
+        if (++this.refreshTicks >= 15) {
             this.refreshTicks = 0;
             refreshNow(mc);
         }
@@ -83,18 +86,21 @@ public final class StorageSearch {
         }
         FlowConfig cfg = FlowConfig.get();
 
-        // Build map of items still needed (skipping items player already has enough of in inventory!)
-        Map<String, Integer> neededColors = new LinkedHashMap<>();
+        // Build map of items still missing (skipping items player already has enough of in inventory!)
+        Map<String, MatchEntry> needed = new LinkedHashMap<>();
+        Map<String, Integer> colorsOnly = new LinkedHashMap<>();
         List<LayerMaterialTracker.MaterialEntry> entries = LayerMaterialTracker.getInstance().getEntries();
         for (LayerMaterialTracker.MaterialEntry entry : entries) {
             if (entry.missingInLayer() > 0 && entry.inInventory() < entry.missingInLayer()) {
                 String id = StorageIndex.itemId(entry.item());
-                neededColors.put(id, entry.color());
+                String name = entry.icon().getHoverName().getString();
+                needed.put(id, new MatchEntry(entry.color(), name));
+                colorsOnly.put(id, entry.color());
             }
         }
-        this.activeItemColors = neededColors;
+        this.activeItemColors = colorsOnly;
 
-        if (!this.active || !cfg.chestFinderEnabled || neededColors.isEmpty()) {
+        if (!this.active || !cfg.chestFinderEnabled || needed.isEmpty()) {
             this.matches = Collections.emptyMap();
             return;
         }
@@ -103,34 +109,43 @@ public final class StorageSearch {
         BlockPos playerPos = mc.player.blockPosition();
         int range = cfg.chestFinderRange;
 
-        Map<BlockPos, List<Integer>> found = new HashMap<>();
+        Map<BlockPos, List<MatchEntry>> found = new HashMap<>();
+
+        // 1. Remembered opened containers in current world & server
         for (StorageIndex.Record rec : StorageIndex.getInstance().recordsInRange(scope, playerPos, range)) {
             if (rec.counts == null) {
                 continue;
             }
-            List<Integer> colors = new ArrayList<>();
-            for (Map.Entry<String, Integer> needed : neededColors.entrySet()) {
-                if (rec.counts.getOrDefault(needed.getKey(), 0) > 0) {
-                    colors.add(needed.getValue());
-                    if (colors.size() >= 6) {
+            List<MatchEntry> list = new ArrayList<>();
+            for (Map.Entry<String, MatchEntry> n : needed.entrySet()) {
+                if (rec.counts.getOrDefault(n.getKey(), 0) > 0) {
+                    list.add(n.getValue());
+                    if (list.size() >= 6) {
                         break;
                     }
                 }
             }
-            if (!colors.isEmpty()) {
-                found.put(rec.pos(), colors);
+            if (!list.isEmpty()) {
+                found.put(rec.pos(), list);
             }
         }
 
-        // Also check ItemFrames attached to containers (client-side entities)
+        // 2. Client-side ItemFrames attached to containers (works even before opening the chest!)
         if (cfg.chestFinderScanItemFrames) {
             for (Map.Entry<BlockPos, String> entry : StorageIndex.getInstance()
                     .scanContainerItemFrames(mc, playerPos, range).entrySet()) {
-                Integer col = neededColors.get(entry.getValue());
-                if (col != null) {
-                    List<Integer> list = found.computeIfAbsent(entry.getKey(), k -> new ArrayList<>());
-                    if (!list.contains(col) && list.size() < 6) {
-                        list.add(col);
+                MatchEntry match = needed.get(entry.getValue());
+                if (match != null) {
+                    List<MatchEntry> list = found.computeIfAbsent(entry.getKey(), k -> new ArrayList<>());
+                    boolean exists = false;
+                    for (MatchEntry m : list) {
+                        if (m.label().equals(match.label())) {
+                            exists = true;
+                            break;
+                        }
+                    }
+                    if (!exists && list.size() < 6) {
+                        list.add(match);
                     }
                 }
             }

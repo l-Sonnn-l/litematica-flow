@@ -113,6 +113,8 @@
   "litematicaflow.chest.highlight_slots.desc": "Подсвечивает нужные слоты, включая содержимое шалкеров и мешочков.",
   "litematicaflow.chest.item_frames": "Учитывать рамки на сундуках",
   "litematicaflow.chest.item_frames.desc": "Сканирует рамки с предметами на контейнерах (только клиент).",
+  "litematicaflow.chest.show_labels": "Названия предметов над сундуками",
+  "litematicaflow.chest.show_labels.desc": "Показывает цветные названия нужных предметов над подсвеченными сундуками.",
   "litematicaflow.chest.glow": "Яркость свечения",
   "litematicaflow.chest.glow.desc": "Насыщенность подсветки сундуков.",
   "litematicaflow.chest.toggle_now": "Вкл/Выкл подсветку сейчас (U)",

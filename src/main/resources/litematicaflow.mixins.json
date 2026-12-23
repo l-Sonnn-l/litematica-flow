@@ -16,7 +16,7 @@
     "MultiPlayerGameModeMixin",
     "ClientPacketListenerMixin",
     "AbstractContainerScreenMixin",
-    "GuiConfigsMixin"
+    "GuiMainMenuMixin"
   ],
   "injectors": {
     "defaultRequire": 1
