@@ -58,6 +58,7 @@ public class FlowConfigScreen extends Screen {
 
     private final Screen parent;
     private Tab activeTab = Tab.OPTIMIZATION;
+    private int replacePage = 0;
     private final List<TooltipCarrier> tooltipCarriers = new ArrayList<>();
 
     private static final int SIDEBAR_W = 162;
@@ -299,19 +300,22 @@ public class FlowConfigScreen extends Screen {
 
             case REPLACE -> {
                 Minecraft mc = Minecraft.getInstance();
-                LayerMaterialTracker tracker = LayerMaterialTracker.getInstance();
-                if (tracker.getEntries().isEmpty() && mc.level != null) {
-                    tracker.forceRecomputeNow(mc);
+                List<Block> allBlocks = BlockReplacementManager.getInstance().getAllBlocksInLoadedSchematics();
+
+                int perPage = 6;
+                int totalPages = Math.max(1, (allBlocks.size() + perPage - 1) / perPage);
+                if (this.replacePage >= totalPages) {
+                    this.replacePage = totalPages - 1;
+                }
+                if (this.replacePage < 0) {
+                    this.replacePage = 0;
                 }
 
-                List<LayerMaterialTracker.MaterialEntry> list = tracker.getEntries();
-                int maxShow = Math.min(7, list.size());
-                for (int i = 0; i < maxShow; i++) {
-                    LayerMaterialTracker.MaterialEntry e = list.get(i);
-                    if (!(e.item() instanceof BlockItem bi)) {
-                        continue;
-                    }
-                    Block block = bi.getBlock();
+                int start = this.replacePage * perPage;
+                int end = Math.min(allBlocks.size(), start + perPage);
+
+                for (int i = start; i < end; i++) {
+                    Block block = allBlocks.get(i);
                     String id = BuiltInRegistries.BLOCK.getKey(block).toString();
                     String mapped = BlockReplacementManager.getInstance().getReplacementFor(block);
 
@@ -337,6 +341,25 @@ public class FlowConfigScreen extends Screen {
                         this.tooltipCarriers.add(resetBtn);
                     }
                     y += rowStep;
+                }
+
+                // Paging bar for browsing all blocks in the entire schematic
+                if (totalPages > 1) {
+                    int btnW = 68;
+                    int midW = contentW - btnW * 2 - 12;
+                    addActionButton(contentX, y + 2, btnW, "litematicaflow.ui.prev", "litematicaflow.tab.replace.desc", false, () -> {
+                        this.replacePage = (this.replacePage - 1 + totalPages) % totalPages;
+                        rebuildWidgets();
+                    });
+                    addValueCardRaw(contentX + btnW + 6, y + 2, midW,
+                            Component.literal("Page " + (this.replacePage + 1) + " / " + totalPages),
+                            Component.translatable("litematicaflow.tab.replace.desc"),
+                            allBlocks.size() + " blocks", () -> {});
+                    addActionButton(contentX + btnW + midW + 12, y + 2, btnW, "litematicaflow.ui.next", "litematicaflow.tab.replace.desc", false, () -> {
+                        this.replacePage = (this.replacePage + 1) % totalPages;
+                        rebuildWidgets();
+                    });
+                    y += rowStep + 4;
                 }
 
                 if (!BlockReplacementManager.getInstance().getReplacements().isEmpty()) {
@@ -498,7 +521,7 @@ public class FlowConfigScreen extends Screen {
         int contentW = Math.min(410, this.width - contentX - 20);
         g.text(this.font, Component.translatable(this.activeTab.titleKey), contentX, 16, COL_TEXT, true);
         // Subtle pill badge showing version
-        String verTag = "v2.1 · 26.3";
+        String verTag = "v2.2 · 26.3";
         int verW = this.font.width(verTag) + 10;
         int vx = this.width - verW - 14;
         g.fill(vx, 12, vx + verW, 28, 0x2638BDF8);
@@ -584,6 +607,16 @@ public class FlowConfigScreen extends Screen {
             int halfH = 4 - col;
             g.fill(x + col, centerY - halfH, x + col + 1, centerY + halfH + 1, color);
         }
+    }
+
+    @Override
+    public boolean mouseScrolled(double mouseX, double mouseY, double scrollX, double scrollY) {
+        if (this.activeTab == Tab.REPLACE && scrollY != 0.0) {
+            this.replacePage += (scrollY < 0.0 ? 1 : -1);
+            rebuildWidgets();
+            return true;
+        }
+        return super.mouseScrolled(mouseX, mouseY, scrollX, scrollY);
     }
 
     @Override

@@ -2,10 +2,13 @@ package com.sonnn.litematicaflow.replace;
 
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.IdentityHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.WeakHashMap;
 
 import fi.dy.masa.litematica.data.DataManager;
@@ -17,6 +20,7 @@ import fi.dy.masa.litematica.util.SchematicWorldRefresher;
 import net.minecraft.client.Minecraft;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.resources.Identifier;
+import net.minecraft.world.item.Items;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
@@ -38,10 +42,87 @@ public final class BlockReplacementManager {
     private final Map<LitematicaBlockStateContainer, BlockState[]> originalPalettes =
             Collections.synchronizedMap(new WeakHashMap<>());
 
+    private int lastAppliedPlacementHash = 0;
+
     private BlockReplacementManager() {}
 
     public static BlockReplacementManager getInstance() {
         return INSTANCE;
+    }
+
+    /**
+     * Automatically re-applies saved replacements whenever new schematics/placements are loaded.
+     */
+    public void onClientTick() {
+        if (FlowConfig.get().blockReplacements.isEmpty()) {
+            return;
+        }
+        int hash = 1;
+        for (SchematicPlacement p : DataManager.getSchematicPlacementManager().getAllSchematicsPlacements()) {
+            if (p.getSchematic() != null) {
+                hash = 31 * hash + System.identityHashCode(p.getSchematic());
+            }
+        }
+        if (hash != this.lastAppliedPlacementHash) {
+            this.lastAppliedPlacementHash = hash;
+            applyAllToLoadedSchematics();
+        }
+    }
+
+    /**
+     * Returns ALL unique non-air original blocks across EVERY enabled loaded schematic's palettes
+     * (instantaneous — reads only palettes, not individual cells, and covers the ENTIRE schematic,
+     * independent of the active LayerRange!).
+     */
+    public List<Block> getAllBlocksInLoadedSchematics() {
+        Set<Block> unique = new LinkedHashSet<>();
+        Map<LitematicaSchematic, Boolean> seen = new IdentityHashMap<>();
+
+        for (SchematicPlacement placement : DataManager.getSchematicPlacementManager().getAllSchematicsPlacements()) {
+            if (!placement.isEnabled()) {
+                continue;
+            }
+            LitematicaSchematic schematic = placement.getSchematic();
+            if (schematic == null || seen.put(schematic, Boolean.TRUE) != null) {
+                continue;
+            }
+            for (String regionName : schematic.getAreas().keySet()) {
+                LitematicaBlockStateContainer container = schematic.getSubRegionContainer(regionName);
+                if (container == null) {
+                    continue;
+                }
+                BlockState[] orig = this.originalPalettes.get(container);
+                if (orig != null) {
+                    for (BlockState state : orig) {
+                        addIfPlaceable(unique, state);
+                    }
+                } else {
+                    ILitematicaBlockStatePalette palette = container.getPalette();
+                    int size = palette.getPaletteSize();
+                    for (int i = 0; i < size; i++) {
+                        addIfPlaceable(unique, palette.getBlockState(i));
+                    }
+                }
+            }
+        }
+
+        List<Block> sorted = new ArrayList<>(unique);
+        // Replaced blocks float to the top so they are easy to inspect/reset, then alphabetical
+        Map<String, String> activeRules = FlowConfig.get().blockReplacements;
+        sorted.sort(Comparator
+                .comparing((Block b) -> !activeRules.containsKey(BuiltInRegistries.BLOCK.getKey(b).toString()))
+                .thenComparing(b -> b.getName().getString()));
+        return sorted;
+    }
+
+    private static void addIfPlaceable(Set<Block> set, BlockState state) {
+        if (state == null || state.isAir()) {
+            return;
+        }
+        Block block = state.getBlock();
+        if (block != Blocks.AIR && block.asItem() != Items.AIR) {
+            set.add(block);
+        }
     }
 
     public Map<String, String> getReplacements() {

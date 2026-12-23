@@ -1,5 +1,8 @@
 package com.sonnn.litematicaflow.mixin;
 
+import java.util.List;
+
+import fi.dy.masa.litematica.data.DataManager;
 import fi.dy.masa.litematica.render.IWorldSchematicRenderer;
 import fi.dy.masa.litematica.render.schematic.ChunkMeshDataSchematic;
 import fi.dy.masa.litematica.render.schematic.ChunkRenderDataSchematic;
@@ -7,6 +10,8 @@ import fi.dy.masa.litematica.render.schematic.ChunkRenderDispatcherBuffers;
 import fi.dy.masa.litematica.render.schematic.ChunkRenderGpuDispatcher;
 import fi.dy.masa.litematica.render.schematic.ChunkRenderTaskSchematic;
 import fi.dy.masa.litematica.render.schematic.ChunkRendererSchematicVbo;
+import fi.dy.masa.malilib.util.position.IntBoundingBox;
+import fi.dy.masa.malilib.util.position.LayerRange;
 import net.minecraft.core.BlockPos;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.block.entity.BlockEntity;
@@ -41,10 +46,48 @@ public abstract class ChunkRendererSchematicVboMixin {
     protected ChunkPos chunkPosition;
 
     @Shadow
+    @Final
+    protected List<IntBoundingBox> boxes;
+
+    @Shadow
     protected abstract double getDistanceSq();
 
     @Shadow
     public abstract boolean needsUpdate();
+
+    @Inject(method = "rebuildChunk", at = @At("HEAD"), cancellable = true)
+    private void litematicaflow$fastSkipOffLayerChunk(
+            ChunkRenderTaskSchematic task, ChunkRenderDispatcherBuffers pack, CallbackInfo ci) {
+        FlowConfig cfg = FlowConfig.get();
+        if (!cfg.fastSkipOffLayerChunks || this.boxes == null || this.boxes.isEmpty()) {
+            return;
+        }
+        LayerRange range = DataManager.getRenderLayerRange();
+        boolean anyIntersects = false;
+        synchronized (this.boxes) {
+            for (IntBoundingBox box : this.boxes) {
+                if (range.getClampedRenderBoundingBox(box) != null) {
+                    anyIntersects = true;
+                    break;
+                }
+            }
+        }
+        if (!anyIntersects) {
+            this.chunkRenderData = new ChunkRenderDataSchematic();
+            if (cfg.losslessVramCleanup && this.chunkPosition != null) {
+                ChunkRenderGpuDispatcher gpuDispatcher = this.worldRenderer.getChunkRendererGpuDispatcher();
+                if (gpuDispatcher != null) {
+                    long packed = ChunkPos.pack(this.chunkPosition.x(), this.chunkPosition.z());
+                    ChunkRenderGpuDispatcherAccessor accessor = (ChunkRenderGpuDispatcherAccessor) gpuDispatcher;
+                    if (accessor.litematicaflow$getUploaders().containsKey(packed)) {
+                        accessor.litematicaflow$invokeRemoveUploader(this.chunkPosition.x(), this.chunkPosition.z());
+                        FlowOptimizationManager.getInstance().recordBufferFreed();
+                    }
+                }
+            }
+            ci.cancel();
+        }
+    }
 
     @Inject(method = "rebuildChunk", at = @At("TAIL"))
     private void litematicaflow$releaseEmptyChunkGpuBuffers(

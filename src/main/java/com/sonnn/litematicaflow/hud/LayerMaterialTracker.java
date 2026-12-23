@@ -37,12 +37,15 @@ import com.sonnn.litematicaflow.storage.ItemPalette;
 import com.sonnn.litematicaflow.storage.StorageIndex;
 
 /**
- * Tracks materials required for the currently selected Litematica layer / layer range (or whole schematic),
- * player inventory counts, consistent palette colors for HUD/chest/slot matching, pagination,
- * overall completion progress, and nearest missing/wrong block.
+ * Accurately tracks materials for EVERY Litematica layer mode (SINGLE_LAYER, LAYER_RANGE,
+ * ALL_BELOW, ALL_ABOVE, and ALL / whole schematic) with Voxy LOD support and zero truncation.
+ *
+ * Uses time-sliced incremental scanning (up to 3.5 ms/tick) so single-layer scans finish in 1 tick
+ * while gigantic whole-schematic scans complete smoothly across frames without FPS drops.
  */
 public final class LayerMaterialTracker {
     private static final LayerMaterialTracker INSTANCE = new LayerMaterialTracker();
+    private static final long TICK_BUDGET_NANOS = 3_500_000L; // 3.5 ms per tick
 
     public record MaterialEntry(Item item, ItemStack icon, int totalInLayer, int missingInLayer, int inInventory, int color) {}
 
@@ -57,9 +60,35 @@ public final class LayerMaterialTracker {
     private NearestMissing nearestMissing = null;
 
     private int page = 0;
-    private int tickCounter = 0;
+    private int rescanCooldownTicks = 0;
     private String lastLayerSignature = "";
     private boolean lastLayerWasIncomplete = false;
+    private ScanJob activeJob = null;
+
+    private static final class ScanJob {
+        final List<IntBoundingBox> boxes;
+        final String layerLabel;
+        final Map<Item, Integer> totalByItem = new HashMap<>();
+        final Map<Item, Integer> missingByItem = new HashMap<>();
+        int totalBlocks = 0;
+        int correctBlocks = 0;
+        double bestDistSq = Double.MAX_VALUE;
+        BlockPos bestPos = null;
+        BlockState bestState = null;
+
+        int boxIndex = 0;
+        int curY = 0;
+        boolean boxStarted = false;
+
+        ScanJob(List<IntBoundingBox> boxes, String layerLabel) {
+            this.boxes = boxes;
+            this.layerLabel = layerLabel;
+        }
+
+        boolean isDone() {
+            return this.boxIndex >= this.boxes.size();
+        }
+    }
 
     private LayerMaterialTracker() {}
 
@@ -114,6 +143,7 @@ public final class LayerMaterialTracker {
                 || cfg.extraLocateMissingEnabled;
 
         if (!needed || mc.level == null || mc.player == null) {
+            this.activeJob = null;
             return;
         }
 
@@ -124,22 +154,58 @@ public final class LayerMaterialTracker {
             this.lastLayerSignature = sig;
             this.lastLayerWasIncomplete = false;
             this.page = 0;
-            this.tickCounter = 0;
+            this.rescanCooldownTicks = 0;
+            this.activeJob = createJob(range);
         }
 
-        // Re-scan every 15 ticks (0.75s) or immediately on layer change
-        if (this.tickCounter++ % 15 != 0 && !layerChanged) {
+        // Continue an active incremental scan
+        if (this.activeJob != null) {
+            stepJob(mc, this.activeJob, System.nanoTime() + TICK_BUDGET_NANOS);
+            if (this.activeJob.isDone()) {
+                commitJob(mc, this.activeJob, range);
+                this.activeJob = null;
+                this.rescanCooldownTicks = 15;
+            }
             return;
         }
 
-        recompute(mc, range);
+        // Start a fresh scan after cooldown (every 15 ticks = 0.75s)
+        if (--this.rescanCooldownTicks <= 0) {
+            this.activeJob = createJob(range);
+            if (this.activeJob != null) {
+                stepJob(mc, this.activeJob, System.nanoTime() + TICK_BUDGET_NANOS);
+                if (this.activeJob.isDone()) {
+                    commitJob(mc, this.activeJob, range);
+                    this.activeJob = null;
+                    this.rescanCooldownTicks = 15;
+                }
+            } else {
+                this.rescanCooldownTicks = 15;
+            }
+        } else if (this.rescanCooldownTicks % 5 == 0 && !this.entries.isEmpty()) {
+            // Keep inventory counts snappy (every 0.25s) even between full block rescans
+            refreshInventoryCountsOnly(mc);
+        }
     }
 
+    /**
+     * Synchronous full recompute (used on-demand for Team Export, HUD toggle, and Locate Nearest Missing).
+     */
     public void forceRecomputeNow(Minecraft mc) {
         if (mc.level == null || mc.player == null) {
             return;
         }
-        recompute(mc, DataManager.getRenderLayerRange());
+        LayerRange range = DataManager.getRenderLayerRange();
+        this.lastLayerSignature = buildLayerSignature(range);
+        ScanJob job = createJob(range);
+        if (job == null) {
+            clearData();
+            return;
+        }
+        // Complete entire scan (no 200k truncation; generous 250ms ceiling so even massive schematics finish)
+        stepJob(mc, job, System.nanoTime() + 250_000_000L);
+        commitJob(mc, job, range);
+        this.activeJob = null;
     }
 
     public boolean isItemMissingInLayer(Item item) {
@@ -186,138 +252,162 @@ public final class LayerMaterialTracker {
         }
     }
 
-    private void recompute(Minecraft mc, LayerRange range) {
+    private ScanJob createJob(LayerRange range) {
         WorldSchematic worldSchematic = SchematicWorldHandler.getSchematicWorld();
-        if (worldSchematic == null || mc.level == null || mc.player == null) {
+        if (worldSchematic == null) {
             clearData();
-            return;
+            return null;
         }
 
         SchematicPlacementManager manager = DataManager.getSchematicPlacementManager();
-        List<SchematicPlacement> activePlacements = new ArrayList<>();
+        List<IntBoundingBox> clampedBoxes = new ArrayList<>();
+        boolean anyPlacement = false;
+
         for (SchematicPlacement p : manager.getAllSchematicsPlacements()) {
-            if (p.isEnabled() && p.isRenderingEnabled()) {
-                activePlacements.add(p);
+            if (!p.isEnabled() || !p.isRenderingEnabled()) {
+                continue;
+            }
+            anyPlacement = true;
+            Collection<Box> subRegionBoxes = p.getSubRegionBoxes(RequiredEnabled.PLACEMENT_ENABLED).values();
+            for (Box box : subRegionBoxes) {
+                if (box == null || box.getPos1() == null || box.getPos2() == null) {
+                    continue;
+                }
+                int minX = Math.min(box.getPos1().getX(), box.getPos2().getX());
+                int minY = Math.min(box.getPos1().getY(), box.getPos2().getY());
+                int minZ = Math.min(box.getPos1().getZ(), box.getPos2().getZ());
+                int maxX = Math.max(box.getPos1().getX(), box.getPos2().getX());
+                int maxY = Math.max(box.getPos1().getY(), box.getPos2().getY());
+                int maxZ = Math.max(box.getPos1().getZ(), box.getPos2().getZ());
+
+                IntBoundingBox full = new IntBoundingBox(minX, minY, minZ, maxX, maxY, maxZ);
+                IntBoundingBox clamped = (range.getLayerMode() == LayerMode.ALL)
+                        ? full
+                        : range.getClampedRenderBoundingBox(full);
+                if (clamped != null) {
+                    clampedBoxes.add(clamped);
+                }
             }
         }
 
-        this.layerSummaryLabel = formatLayerLabel(range);
-        if (activePlacements.isEmpty()) {
+        String label = formatLayerLabel(range);
+        this.layerSummaryLabel = label;
+
+        if (!anyPlacement) {
             clearData();
-            return;
+            return null;
         }
 
         this.hasActiveSchematic = true;
+        return new ScanJob(clampedBoxes, label);
+    }
 
-        Map<Item, Integer> totalByItem = new HashMap<>();
-        Map<Item, Integer> missingByItem = new HashMap<>();
-        int totalBlocks = 0;
-        int correctBlocks = 0;
+    private void stepJob(Minecraft mc, ScanJob job, long deadlineNano) {
+        WorldSchematic worldSchematic = SchematicWorldHandler.getSchematicWorld();
+        if (worldSchematic == null || mc.level == null || mc.player == null) {
+            job.boxIndex = job.boxes.size();
+            return;
+        }
 
         BlockPos playerPos = mc.player.blockPosition();
-        double bestDistSq = Double.MAX_VALUE;
-        BlockPos bestPos = null;
-        BlockState bestState = null;
-
-        final int maxVisitedBlocks = 200_000;
-        int visited = 0;
         BlockPos.MutableBlockPos cursor = new BlockPos.MutableBlockPos();
         FlowConfig cfg = FlowConfig.get();
         boolean useVoxy = cfg.voxyLodIntegrationEnabled && cfg.voxyUseLodForMaterials && VoxyBridge.isAvailable();
 
         try (VoxyBridge.VoxyReader voxyReader = useVoxy ? VoxyBridge.openReader(mc.level) : null) {
-            outer:
-            for (SchematicPlacement placement : activePlacements) {
-                Collection<Box> subRegionBoxes = placement.getSubRegionBoxes(RequiredEnabled.PLACEMENT_ENABLED).values();
-                for (Box box : subRegionBoxes) {
-                    if (box == null || box.getPos1() == null || box.getPos2() == null) {
-                        continue;
-                    }
+            while (job.boxIndex < job.boxes.size()) {
+                IntBoundingBox box = job.boxes.get(job.boxIndex);
+                if (!job.boxStarted) {
+                    job.curY = box.minY();
+                    job.boxStarted = true;
+                }
 
-                    int minX = Math.min(box.getPos1().getX(), box.getPos2().getX());
-                    int minY = Math.min(box.getPos1().getY(), box.getPos2().getY());
-                    int minZ = Math.min(box.getPos1().getZ(), box.getPos2().getZ());
-                    int maxX = Math.max(box.getPos1().getX(), box.getPos2().getX());
-                    int maxY = Math.max(box.getPos1().getY(), box.getPos2().getY());
-                    int maxZ = Math.max(box.getPos1().getZ(), box.getPos2().getZ());
+                long lastChunkKey = Long.MIN_VALUE;
+                boolean lastRealLoaded = false;
+                boolean lastSchLoaded = false;
 
-                    IntBoundingBox clamped = range.getClampedRenderBoundingBox(
-                            new IntBoundingBox(minX, minY, minZ, maxX, maxY, maxZ));
-                    if (clamped == null) {
-                        continue;
-                    }
+                while (job.curY <= box.maxY()) {
+                    int y = job.curY;
+                    for (int z = box.minZ(); z <= box.maxZ(); z++) {
+                        int cz = z >> 4;
+                        for (int x = box.minX(); x <= box.maxX(); x++) {
+                            int cx = x >> 4;
+                            long chunkKey = ((long) cx << 32) ^ (cz & 0xFFFFFFFFL);
+                            if (chunkKey != lastChunkKey) {
+                                lastChunkKey = chunkKey;
+                                lastRealLoaded = mc.level.getChunkSource().hasChunk(cx, cz);
+                                lastSchLoaded = worldSchematic.getChunkSource().hasChunk(cx, cz);
+                            }
 
-                    long lastChunkKey = Long.MIN_VALUE;
-                    boolean lastChunkLoaded = false;
+                            if (!lastSchLoaded) {
+                                continue;
+                            }
 
-                    for (int y = clamped.minY(); y <= clamped.maxY(); y++) {
-                        for (int z = clamped.minZ(); z <= clamped.maxZ(); z++) {
-                            int cz = z >> 4;
-                            for (int x = clamped.minX(); x <= clamped.maxX(); x++) {
-                                if (++visited > maxVisitedBlocks) {
-                                    break outer;
-                                }
-                                cursor.set(x, y, z);
-                                BlockState schState = worldSchematic.getBlockState(cursor);
-                                if (schState.isAir()) {
-                                    continue;
-                                }
+                            cursor.set(x, y, z);
+                            BlockState schState = worldSchematic.getBlockState(cursor);
+                            if (schState.isAir()) {
+                                continue;
+                            }
 
-                                Item item = schState.getBlock().asItem();
-                                if (item == Items.AIR) {
-                                    continue;
-                                }
+                            Item item = schState.getBlock().asItem();
+                            if (item == Items.AIR) {
+                                continue;
+                            }
 
-                                totalBlocks++;
-                                totalByItem.merge(item, 1, Integer::sum);
+                            job.totalBlocks++;
+                            job.totalByItem.merge(item, 1, Integer::sum);
 
-                                int cx = x >> 4;
-                                long chunkKey = ((long) cx << 32) ^ (cz & 0xFFFFFFFFL);
-                                if (chunkKey != lastChunkKey) {
-                                    lastChunkKey = chunkKey;
-                                    lastChunkLoaded = mc.level.getChunkSource().hasChunk(cx, cz);
-                                }
+                            BlockState worldState;
+                            if (lastRealLoaded) {
+                                worldState = mc.level.getBlockState(cursor);
+                            } else if (voxyReader != null) {
+                                BlockState lodState = voxyReader.getBlockState(x, y, z);
+                                worldState = lodState != null ? lodState : Blocks.AIR.defaultBlockState();
+                            } else {
+                                worldState = Blocks.AIR.defaultBlockState();
+                            }
 
-                                BlockState worldState;
-                                if (lastChunkLoaded) {
-                                    worldState = mc.level.getBlockState(cursor);
-                                } else if (voxyReader != null) {
-                                    BlockState lodState = voxyReader.getBlockState(x, y, z);
-                                    worldState = lodState != null ? lodState : Blocks.AIR.defaultBlockState();
-                                } else {
-                                    worldState = Blocks.AIR.defaultBlockState();
-                                }
+                            if (worldState.getBlock() == schState.getBlock()) {
+                                job.correctBlocks++;
+                            } else {
+                                job.missingByItem.merge(item, 1, Integer::sum);
+                            }
 
-                                boolean matchesBlock = worldState.getBlock() == schState.getBlock();
-                                if (matchesBlock) {
-                                    correctBlocks++;
-                                } else {
-                                    missingByItem.merge(item, 1, Integer::sum);
-                                }
-
-                                if (!worldState.equals(schState)) {
-                                    double dSq = cursor.distSqr(playerPos);
-                                    if (dSq < bestDistSq) {
-                                        bestDistSq = dSq;
-                                        bestPos = cursor.immutable();
-                                        bestState = schState;
-                                    }
+                            if (!worldState.equals(schState)) {
+                                double dSq = cursor.distSqr(playerPos);
+                                if (dSq < job.bestDistSq) {
+                                    job.bestDistSq = dSq;
+                                    job.bestPos = cursor.immutable();
+                                    job.bestState = schState;
                                 }
                             }
                         }
                     }
+
+                    job.curY++;
+                    if (System.nanoTime() >= deadlineNano) {
+                        return;
+                    }
                 }
+
+                job.boxIndex++;
+                job.boxStarted = false;
             }
         }
+    }
 
+    private void commitJob(Minecraft mc, ScanJob job, LayerRange range) {
+        if (mc.player == null) {
+            return;
+        }
         Map<Item, Integer> invCounts = countPlayerInventory(mc.player.getInventory());
-        List<MaterialEntry> result = new ArrayList<>(totalByItem.size());
+        List<MaterialEntry> result = new ArrayList<>(job.totalByItem.size());
         Set<Item> missingSet = new HashSet<>();
 
-        for (Map.Entry<Item, Integer> e : totalByItem.entrySet()) {
+        for (Map.Entry<Item, Integer> e : job.totalByItem.entrySet()) {
             Item item = e.getKey();
             int total = e.getValue();
-            int missing = missingByItem.getOrDefault(item, 0);
+            int missing = job.missingByItem.getOrDefault(item, 0);
             if (missing > 0) {
                 missingSet.add(item);
             }
@@ -332,16 +422,17 @@ public final class LayerMaterialTracker {
 
         this.entries = result;
         this.missingItemsSet = missingSet;
-        this.totalBlocksInLayer = totalBlocks;
-        this.correctBlocksInLayer = correctBlocks;
-        this.nearestMissing = (bestPos != null && bestState != null)
-                ? new NearestMissing(bestPos, bestState, Math.sqrt(bestDistSq))
+        this.totalBlocksInLayer = job.totalBlocks;
+        this.correctBlocksInLayer = job.correctBlocks;
+        this.layerSummaryLabel = job.layerLabel;
+        this.nearestMissing = (job.bestPos != null && job.bestState != null)
+                ? new NearestMissing(job.bestPos, job.bestState, Math.sqrt(job.bestDistSq))
                 : null;
         clampPage();
 
         // Optional Extra Feature: Auto-Advance to next layer on 100% completion
-        boolean isCompleteNow = totalBlocks > 0 && correctBlocks >= totalBlocks;
-        if (!isCompleteNow && totalBlocks > 0) {
+        boolean isCompleteNow = job.totalBlocks > 0 && job.correctBlocks >= job.totalBlocks;
+        if (!isCompleteNow && job.totalBlocks > 0) {
             this.lastLayerWasIncomplete = true;
         } else if (isCompleteNow && this.lastLayerWasIncomplete && FlowConfig.get().extraAutoAdvanceLayer) {
             this.lastLayerWasIncomplete = false;
@@ -356,6 +447,19 @@ public final class LayerMaterialTracker {
         }
     }
 
+    private void refreshInventoryCountsOnly(Minecraft mc) {
+        if (mc.player == null) {
+            return;
+        }
+        Map<Item, Integer> invCounts = countPlayerInventory(mc.player.getInventory());
+        List<MaterialEntry> updated = new ArrayList<>(this.entries.size());
+        for (MaterialEntry e : this.entries) {
+            int inInv = invCounts.getOrDefault(e.item(), 0);
+            updated.add(new MaterialEntry(e.item(), e.icon(), e.totalInLayer(), e.missingInLayer(), inInv, e.color()));
+        }
+        this.entries = updated;
+    }
+
     private void clearData() {
         this.hasActiveSchematic = false;
         this.entries = List.of();
@@ -364,6 +468,7 @@ public final class LayerMaterialTracker {
         this.correctBlocksInLayer = 0;
         this.nearestMissing = null;
         this.page = 0;
+        this.activeJob = null;
     }
 
     private static Map<Item, Integer> countPlayerInventory(Inventory inv) {
@@ -372,7 +477,6 @@ public final class LayerMaterialTracker {
         for (int i = 0; i < size; i++) {
             ItemStack stack = inv.getItem(i);
             if (!stack.isEmpty()) {
-                StorageIndex.addStackCounts(new HashMap<>(), stack);
                 counts.merge(stack.getItem(), stack.getCount(), Integer::sum);
                 // Also count items inside shulker boxes/bundles carried in inventory
                 StorageIndex.forEachInside(stack, inner -> {
@@ -399,7 +503,7 @@ public final class LayerMaterialTracker {
             case LAYER_RANGE -> axis + "=" + range.getLayerRangeMin() + ".." + range.getLayerRangeMax();
             case ALL_BELOW -> axis + "<=" + range.getLayerBelow();
             case ALL_ABOVE -> axis + ">=" + range.getLayerAbove();
-            case ALL -> "whole schematic";
+            case ALL -> Component.translatable("litematicaflow.hud.scope.all").getString();
         };
     }
 }

@@ -203,6 +203,7 @@ public class LitematicaFlowMod implements ClientModInitializer {
                 BlockReplacementManager.getInstance().applyAllToLoadedSchematics();
             }
 
+            BlockReplacementManager.getInstance().onClientTick();
             WorldBindingManager.getInstance().onClientTick(mc);
             LayerMaterialTracker.getInstance().onClientTick(mc);
             ContainerObserver.onClientTick(mc);

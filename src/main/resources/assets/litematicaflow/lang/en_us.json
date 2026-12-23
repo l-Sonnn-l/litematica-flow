@@ -101,9 +101,12 @@
   "litematicaflow.hud.pos.bottom_right": "Bottom Right",
   "litematicaflow.hud.pos.bottom_left": "Bottom Left",
   "litematicaflow.hud.header": "Layer materials",
+  "litematicaflow.hud.scope.all": "whole schematic",
   "litematicaflow.hud.complete": "Layer Complete!",
   "litematicaflow.hud.empty_layer": "No blocks on this layer",
   "litematicaflow.hud.no_schematic": "No active schematic",
+  "litematicaflow.ui.prev": "◀ Prev",
+  "litematicaflow.ui.next": "Next ▶",
 
   "litematicaflow.chest.enabled": "Enable Chest Finder",
   "litematicaflow.chest.enabled.desc": "Press U to highlight remembered containers holding needed items through walls.",

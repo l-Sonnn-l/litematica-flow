@@ -101,9 +101,12 @@
   "litematicaflow.hud.pos.bottom_right": "Справа снизу",
   "litematicaflow.hud.pos.bottom_left": "Слева снизу",
   "litematicaflow.hud.header": "Материалы слоя",
+  "litematicaflow.hud.scope.all": "вся схема",
   "litematicaflow.hud.complete": "Слой готов!",
   "litematicaflow.hud.empty_layer": "Нет блоков на этом слое",
   "litematicaflow.hud.no_schematic": "Нет активной схемы",
+  "litematicaflow.ui.prev": "◀ Назад",
+  "litematicaflow.ui.next": "Далее ▶",
 
   "litematicaflow.chest.enabled": "Включить поиск сундуков",
   "litematicaflow.chest.enabled.desc": "По нажатию U подсвечивает сквозь стены контейнеры с нужными ресурсами.",
