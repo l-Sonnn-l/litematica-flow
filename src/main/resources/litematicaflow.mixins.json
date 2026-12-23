@@ -15,7 +15,8 @@
     "ChunkRenderGpuDispatcherAccessor",
     "MultiPlayerGameModeMixin",
     "ClientPacketListenerMixin",
-    "AbstractContainerScreenMixin"
+    "AbstractContainerScreenMixin",
+    "GuiConfigsMixin"
   ],
   "injectors": {
     "defaultRequire": 1

@@ -11,8 +11,11 @@ import net.minecraft.network.chat.Component;
 import com.sonnn.litematicaflow.config.FlowConfig;
 
 /**
- * Renders the compact Layer Materials HUD overlay, Safe Dig active badge,
- * and optional Layer Progress Bar.
+ * Renders the Litematica Flow HUD:
+ * - Sleek Layer Materials card with progress bar, vertical item color bars (matching chest & slot highlights),
+ *   block/stack/shulker counts, color-coded inventory status (green/yellow/red), and Page Up / Page Down footer.
+ * - Safe Dig active pill badge.
+ * - Optional Layer Progress Bar.
  */
 public final class FlowHudRenderer {
     private FlowHudRenderer() {}
@@ -37,11 +40,8 @@ public final class FlowHudRenderer {
             int x = (screenW - pillW) / 2;
             int y = 6;
 
-            g.fill(x, y, x + pillW, y + pillH, 0xCC111827);
-            g.fill(x, y, x + pillW, y + 1, 0xFF22C55E);
-            g.fill(x, y + pillH - 1, x + pillW, y + pillH, 0xFF22C55E);
-            g.fill(x, y, x + 1, y + pillH, 0xFF22C55E);
-            g.fill(x + pillW - 1, y, x + pillW, y + pillH, 0xFF22C55E);
+            g.fill(x, y, x + pillW, y + pillH, 0xD80F172A);
+            drawOutline(g, x, y, pillW, pillH, 0xFF22C55E);
             g.text(font, badgeText, x + 8, y + 4, 0xFF4ADE80, false);
         }
 
@@ -50,10 +50,23 @@ public final class FlowHudRenderer {
             renderLayerProgressBar(g, font, screenW, cfg.safeDigEnabled && cfg.safeDigShowHudBadge ? 26 : 6);
         }
 
-        // 3. Compact Layer Materials HUD Overlay
+        // 3. Layer Materials HUD Overlay
         if (cfg.materialHudEnabled) {
             renderMaterialsHud(g, font, screenW, screenH, cfg);
         }
+    }
+
+    /**
+     * Also renders the Layer Materials HUD on top of open container screens (under carried item / tooltips)
+     * so players can flip pages with Page Up / Page Down while looting chests.
+     */
+    public static void renderOverContainer(GuiGraphicsExtractor g) {
+        Minecraft mc = Minecraft.getInstance();
+        FlowConfig cfg = FlowConfig.get();
+        if (!cfg.materialHudEnabled || mc.level == null || mc.player == null) {
+            return;
+        }
+        renderMaterialsHud(g, mc.font, mc.getWindow().getGuiScaledWidth(), mc.getWindow().getGuiScaledHeight(), cfg);
     }
 
     private static void renderLayerProgressBar(GuiGraphicsExtractor g, Font font, int screenW, int y) {
@@ -72,7 +85,7 @@ public final class FlowHudRenderer {
         int barH = 18;
         int x = (screenW - barW) / 2;
 
-        g.fill(x, y, x + barW, y + barH, 0xB80F172A);
+        g.fill(x, y, x + barW, y + barH, 0xCC0F172A);
         int fillW = (int) ((barW - 2) * pct);
         if (fillW > 0) {
             g.fill(x + 1, y + barH - 3, x + 1 + fillW, y + barH - 1, pct >= 1.0f ? 0xFF22C55E : 0xFF38BDF8);
@@ -82,36 +95,47 @@ public final class FlowHudRenderer {
 
     private static void renderMaterialsHud(GuiGraphicsExtractor g, Font font, int screenW, int screenH, FlowConfig cfg) {
         LayerMaterialTracker tracker = LayerMaterialTracker.getInstance();
-        List<LayerMaterialTracker.MaterialEntry> allEntries = tracker.getEntries();
-
-        List<LayerMaterialTracker.MaterialEntry> visible = allEntries.stream()
+        List<LayerMaterialTracker.MaterialEntry> filtered = tracker.getEntries().stream()
                 .filter(e -> !cfg.materialHudOnlyMissing || e.missingInLayer() > 0)
-                .limit(cfg.materialHudMaxRows)
                 .toList();
 
-        String headerTitle = Component.translatable("litematicaflow.hud.header").getString();
-        String layerTag = tracker.getLayerSummaryLabel();
-        String fullHeader = layerTag.isEmpty() ? headerTitle : headerTitle + " [" + layerTag + "]";
+        int pageSize = Math.max(3, cfg.materialHudMaxRows);
+        int totalPages = Math.max(1, (filtered.size() + pageSize - 1) / pageSize);
+        int currentPage = Math.min(tracker.getPage(), totalPages - 1);
+        int from = currentPage * pageSize;
+        int to = Math.min(filtered.size(), from + pageSize);
+        List<LayerMaterialTracker.MaterialEntry> visible = from < filtered.size()
+                ? filtered.subList(from, to)
+                : List.of();
 
-        int rowH = 18;
-        int headerH = 20;
+        String headerTitle = Component.translatable("litematicaflow.hud.header").getString();
+        String scopeLabel = tracker.getLayerSummaryLabel();
+
+        int totalBlocks = tracker.getTotalBlocksInLayer();
+        int placedBlocks = tracker.getCorrectBlocksInLayer();
+        float pct = totalBlocks > 0 ? Math.min(1.0f, (float) placedBlocks / (float) totalBlocks) : 0f;
+        String progressText = String.format("%d / %d blocks (%d%%)", placedBlocks, totalBlocks, Math.round(pct * 100f));
+
         int pad = 7;
-        int panelW = Math.max(185, font.width(fullHeader) + pad * 2 + 12);
+        int rowH = 18;
+        int headerH = 16;
+        int progressH = 17;
+        int footerH = 14;
+
+        int panelW = Math.max(216, font.width(headerTitle) + font.width(scopeLabel) + pad * 2 + 24);
+        panelW = Math.max(panelW, font.width(progressText) + pad * 2 + 8);
 
         for (LayerMaterialTracker.MaterialEntry entry : visible) {
-            String name = entry.icon().getHoverName().getString();
-            if (name.length() > 18) {
-                name = name.substring(0, 17) + "…";
-            }
-            String countStr = formatCount(entry.missingInLayer(), entry.totalInLayer());
-            int neededW = pad * 2 + 20 + font.width(name) + 12 + font.width(countStr);
+            String name = trimName(entry.icon().getHoverName().getString(), 20);
+            String countStr = formatBreakdown(entry.missingInLayer(), cfg.materialHudShowShulkers);
+            int neededW = pad * 2 + 24 + font.width(name) + 14 + font.width(countStr);
             if (neededW > panelW) {
-                panelW = Math.min(265, neededW);
+                panelW = Math.min(310, neededW);
             }
         }
 
-        int contentRows = visible.isEmpty() ? 1 : visible.size();
-        int panelH = headerH + contentRows * rowH + pad;
+        int contentRows = Math.max(1, visible.size());
+        int panelH = pad + headerH + progressH + contentRows * rowH + footerH + 4;
 
         int margin = 8;
         int x = switch (cfg.materialHudPosition) {
@@ -124,74 +148,116 @@ public final class FlowHudRenderer {
         };
 
         int alpha = ((int) (cfg.materialHudOpacity * 255.0f) & 0xFF) << 24;
-        int bgColor = alpha | 0x0F172A;
-        int headerBg = Math.min(0xEE, (int) (cfg.materialHudOpacity * 255.0f) + 28) << 24 | 0x1E293B;
-        int border = 0x9938BDF8;
+        int bg = alpha | 0x0C1018;
+        int border = 0xAA334155;
 
-        // Background & sleek accent border
-        g.fill(x, y, x + panelW, y + panelH, bgColor);
-        g.fill(x, y, x + panelW, y + headerH, headerBg);
-        g.fill(x, y, x + panelW, y + 1, border);
-        g.fill(x, y + panelH - 1, x + panelW, y + panelH, 0x66334155);
-        g.fill(x, y, x + 1, y + panelH, 0x66334155);
-        g.fill(x + panelW - 1, y, x + panelW, y + panelH, 0x66334155);
+        // Main card background & thin crisp border
+        g.fill(x, y, x + panelW, y + panelH, bg);
+        drawOutline(g, x, y, panelW, panelH, border);
 
-        g.text(font, fullHeader, x + pad, y + 6, 0xFF38BDF8, false);
+        // Header line: title (left) + active layer/scope tag (right, cyan)
+        int curY = y + pad;
+        g.text(font, headerTitle, x + pad, curY, 0xFFF8FAFC, false);
+        int scopeW = font.width(scopeLabel);
+        g.text(font, scopeLabel, x + panelW - pad - scopeW, curY, 0xFF60A5FA, false);
+        curY += headerH - 2;
 
-        int rowY = y + headerH + 3;
+        // Progress bar (sleek Flow accent fill)
+        int barX = x + pad;
+        int barW = panelW - pad * 2;
+        g.fill(barX, curY, barX + barW, curY + 4, 0xFF1E293B);
+        int fillW = (int) (barW * pct);
+        if (fillW > 0) {
+            g.fill(barX, curY, barX + fillW, curY + 4, pct >= 1.0f ? 0xFF4ADE80 : 0xFF60A5FA);
+        }
+        curY += 6;
+        g.text(font, progressText, barX, curY, 0xFF94A3B8, false);
+        curY += progressH - 5;
+
+        // Subtle divider
+        g.fill(x + pad, curY - 2, x + panelW - pad, curY - 1, 0x44334155);
+
+        // Rows
         if (!tracker.hasActiveSchematic()) {
             String msg = Component.translatable("litematicaflow.hud.no_schematic").getString();
-            g.text(font, msg, x + pad, rowY + 3, 0xFF94A3B8, false);
-            return;
-        }
-
-        if (visible.isEmpty()) {
-            boolean emptyLayer = tracker.getTotalBlocksInLayer() == 0;
+            g.text(font, msg, x + pad, curY + 4, 0xFF94A3B8, false);
+            curY += rowH;
+        } else if (visible.isEmpty()) {
+            boolean emptyLayer = totalBlocks == 0;
             String msg = Component.translatable(emptyLayer
                     ? "litematicaflow.hud.empty_layer"
                     : "litematicaflow.hud.complete").getString();
-            g.text(font, msg, x + pad, rowY + 3, emptyLayer ? 0xFF94A3B8 : 0xFF4ADE80, false);
-            return;
+            g.text(font, msg, x + pad, curY + 4, emptyLayer ? 0xFF94A3B8 : 0xFF4ADE80, false);
+            curY += rowH;
+        } else {
+            for (LayerMaterialTracker.MaterialEntry entry : visible) {
+                // Distinct vertical color bar (matches chest glow & container slot highlights!)
+                if (cfg.materialHudColorBars) {
+                    g.fill(x + pad - 2, curY + 1, x + pad + 1, curY + 15, entry.color());
+                }
+
+                // Item icon
+                g.item(entry.icon(), x + pad + 3, curY);
+
+                // Item name
+                String name = trimName(entry.icon().getHoverName().getString(), 20);
+                g.text(font, name, x + pad + 22, curY + 4, 0xFFE2E8F0, false);
+
+                // Count breakdown: green = enough, yellow = some, red = none
+                String countStr = formatBreakdown(entry.missingInLayer(), cfg.materialHudShowShulkers);
+                int countColor;
+                if (entry.missingInLayer() <= 0 || entry.inInventory() >= entry.missingInLayer()) {
+                    countColor = 0xFF4ADE80; // green: enough
+                } else if (entry.inInventory() > 0) {
+                    countColor = 0xFFFACC15; // yellow: some
+                } else {
+                    countColor = 0xFFF87171; // red: none
+                }
+                int countW = font.width(countStr);
+                g.text(font, countStr, x + panelW - pad - countW, curY + 4, countColor, false);
+
+                curY += rowH;
+            }
         }
 
-        for (LayerMaterialTracker.MaterialEntry entry : visible) {
-            // Item icon
-            g.item(entry.icon(), x + pad, rowY);
-
-            String name = entry.icon().getHoverName().getString();
-            if (name.length() > 18) {
-                name = name.substring(0, 17) + "…";
-            }
-            g.text(font, name, x + pad + 20, rowY + 4, 0xFFE2E8F0, false);
-
-            String countStr = formatCount(entry.missingInLayer(), entry.totalInLayer());
-            int countColor;
-            if (entry.missingInLayer() <= 0) {
-                countColor = 0xFF4ADE80; // Complete (green)
-            } else if (entry.inInventory() >= entry.missingInLayer()) {
-                countColor = 0xFF38BDF8; // Enough in inventory (cyan)
-            } else if (entry.inInventory() > 0) {
-                countColor = 0xFFFACC15; // Partially in inventory (amber)
-            } else {
-                countColor = 0xFFF87171; // Missing from inventory (coral red)
-            }
-
-            int countW = font.width(countStr);
-            g.text(font, countStr, x + panelW - pad - countW, rowY + 4, countColor, false);
-
-            rowY += rowH;
-        }
+        // Pagination footer
+        String footer = String.format("Page %d/%d (PgUp/PgDn)", currentPage + 1, totalPages);
+        g.text(font, footer, x + pad, y + panelH - footerH + 1, 0xFF64748B, false);
     }
 
-    private static String formatCount(int missing, int total) {
-        if (missing <= 0) {
-            return "0 / " + total;
+    public static String formatBreakdown(int count, boolean showShulkers) {
+        if (count <= 0) {
+            return "0";
         }
-        if (missing >= 64) {
-            int stacks = missing / 64;
-            int rem = missing % 64;
-            return rem == 0 ? (stacks + "st") : (stacks + "st+" + rem);
+        if (showShulkers && count >= 1728) {
+            int sh = count / 1728;
+            int rem = count % 1728;
+            int st = rem / 64;
+            int rest = rem % 64;
+            if (rest == 0 && st == 0) {
+                return count + " (" + sh + "sb)";
+            }
+            if (rest == 0) {
+                return count + " (" + sh + "sb+" + st + "st)";
+            }
+            return count + " (" + sh + "sb+" + st + "x64+" + rest + ")";
         }
-        return missing + " / " + total;
+        if (count >= 64) {
+            int st = count / 64;
+            int rem = count % 64;
+            return rem == 0 ? (count + " (" + st + "x64)") : (count + " (" + st + "x64+" + rem + ")");
+        }
+        return String.valueOf(count);
+    }
+
+    private static String trimName(String s, int max) {
+        return s.length() > max ? s.substring(0, max - 1) + "…" : s;
+    }
+
+    private static void drawOutline(GuiGraphicsExtractor g, int x, int y, int w, int h, int color) {
+        g.fill(x, y, x + w, y + 1, color);
+        g.fill(x, y + h - 1, x + w, y + h, color);
+        g.fill(x, y, x + 1, y + h, color);
+        g.fill(x + w - 1, y, x + w, y + h, color);
     }
 }

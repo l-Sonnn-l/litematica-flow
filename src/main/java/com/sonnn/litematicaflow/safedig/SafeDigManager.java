@@ -14,7 +14,11 @@ import fi.dy.masa.malilib.util.position.LayerRange;
 import net.minecraft.client.Minecraft;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
+import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.network.chat.Component;
+import net.minecraft.tags.BlockTags;
+import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
 
 import com.sonnn.litematicaflow.config.FlowConfig;
@@ -59,6 +63,16 @@ public final class SafeDigManager {
             return false;
         }
 
+        BlockState worldState = mc.level.getBlockState(pos);
+        if (worldState.isAir()) {
+            return false;
+        }
+
+        // Optional foliage/clutter bypass (ON by default): lets players clear flowers, leaves, grass, vines, etc.
+        if (cfg.safeDigAllowFoliage && isFoliageOrClutter(worldState)) {
+            return false;
+        }
+
         if (cfg.safeDigOnlyActiveLayer) {
             LayerRange range = DataManager.getRenderLayerRange();
             if (!range.isPositionWithinRange(pos)) {
@@ -83,11 +97,6 @@ public final class SafeDigManager {
             return false;
         }
 
-        BlockState worldState = mc.level.getBlockState(pos);
-        if (worldState.isAir()) {
-            return false;
-        }
-
         if (cfg.safeDigStrictBlockState) {
             // Exact state match -> protect; wrong rotation/state -> allow mining!
             return worldState.equals(schematicState);
@@ -95,6 +104,70 @@ public final class SafeDigManager {
             // Block type match -> protect; different block -> allow mining!
             return worldState.getBlock() == schematicState.getBlock();
         }
+    }
+
+    /**
+     * MC 26.3 foliage & clutter detection for Safe Dig mode.
+     * Matches flowers, leaves, saplings, grass, ferns, bushes, vines, moss carpets, snow layers, crops, etc.
+     * Uses vanilla block tags + registry path checks so all MC 26.3 variants are handled cleanly.
+     */
+    public static boolean isFoliageOrClutter(BlockState state) {
+        if (state.isAir()) {
+            return false;
+        }
+        if (state.is(BlockTags.FLOWERS)
+                || state.is(BlockTags.LEAVES)
+                || state.is(BlockTags.SAPLINGS)
+                || state.is(BlockTags.CROPS)
+                || state.is(BlockTags.REPLACEABLE_BY_TREES)
+                || state.is(BlockTags.CLIMBABLE)) {
+            // Exclude ladders and scaffolding from climbable clutter
+            if (state.is(Blocks.LADDER) || state.is(Blocks.SCAFFOLDING)) {
+                return false;
+            }
+            return true;
+        }
+        Block block = state.getBlock();
+        if (block == Blocks.SHORT_GRASS
+                || block == Blocks.TALL_GRASS
+                || block == Blocks.FERN
+                || block == Blocks.LARGE_FERN
+                || block == Blocks.DEAD_BUSH
+                || block == Blocks.SUGAR_CANE
+                || block == Blocks.BAMBOO_SAPLING
+                || block == Blocks.MOSS_CARPET
+                || block == Blocks.SNOW
+                || block == Blocks.COBWEB
+                || block == Blocks.GLOW_LICHEN
+                || block == Blocks.HANGING_ROOTS
+                || block == Blocks.SEAGRASS
+                || block == Blocks.TALL_SEAGRASS
+                || block == Blocks.KELP
+                || block == Blocks.KELP_PLANT
+                || block == Blocks.BROWN_MUSHROOM
+                || block == Blocks.RED_MUSHROOM
+                || block == Blocks.SWEET_BERRY_BUSH
+                || block == Blocks.SPORE_BLOSSOM
+                || block == Blocks.BIG_DRIPLEAF
+                || block == Blocks.SMALL_DRIPLEAF
+                || block == Blocks.AZALEA
+                || block == Blocks.FLOWERING_AZALEA) {
+            return true;
+        }
+        String path = BuiltInRegistries.BLOCK.getKey(block).getPath();
+        return path.contains("flower")
+                || path.contains("grass") && !path.equals("grass_block")
+                || path.contains("fern")
+                || path.contains("bush")
+                || path.contains("leaves")
+                || path.contains("petal")
+                || path.contains("leaf_litter")
+                || path.contains("moss_carpet")
+                || path.contains("vine")
+                || path.contains("sapling")
+                || path.contains("lily_pad")
+                || path.contains("seagrass")
+                || path.contains("kelp");
     }
 
     private static boolean isPositionInsideAnyEnabledPlacement(BlockPos pos) {

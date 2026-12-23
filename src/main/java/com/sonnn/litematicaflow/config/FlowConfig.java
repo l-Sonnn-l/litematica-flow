@@ -6,7 +6,10 @@ import java.io.Writer;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 
 import com.google.gson.Gson;
@@ -62,19 +65,49 @@ public class FlowConfig {
     public boolean safeDigAllowOutsideSchematic = true;
     public boolean safeDigOnlyActiveLayer = false;
     public boolean safeDigProtectBelowFirstLayer = false;
+    /** Allows breaking flowers, leaves, grass, ferns, vines, bushes, etc. during Safe Dig (ON by default). */
+    public boolean safeDigAllowFoliage = true;
     public boolean safeDigShowHudBadge = true;
 
     // --- Layer Materials HUD ---
     public boolean materialHudEnabled = false;
     public boolean materialHudOnlyMissing = true;
-    public int materialHudMaxRows = 12;
-    public float materialHudOpacity = 0.72f;
+    public int materialHudMaxRows = 10;
+    public boolean materialHudShowShulkers = true;
+    public boolean materialHudColorBars = true;
+    public float materialHudOpacity = 0.80f;
     public HudPosition materialHudPosition = HudPosition.TOP_RIGHT;
+
+    // --- Chest Finder / Storage Highlight ---
+    public boolean chestFinderEnabled = true;
+    public int chestFinderRange = 96;
+    public boolean chestFinderHighlightSlots = true;
+    public boolean chestFinderShowLabels = true;
+    public boolean chestFinderScanItemFrames = true;
+    public int chestFinderGlowStrength = 75;
+
+    // --- Through-Wall Verifier ---
+    public boolean verifierEnabled = false;
+    public boolean verifierSeeThrough = true;
+    public boolean verifierFill = true;
+    public int verifierRange = 48;
+    public int verifierMaxBoxes = 2000;
+    public boolean verifierMissing = true;
+    public boolean verifierWrongBlock = true;
+    public boolean verifierWrongState = true;
+    public boolean verifierExtra = true;
+
+    // --- Block Replacements (persisted across restarts; original schematic file untouched) ---
+    /** Map of "original_block_id" -> "replacement_block_id" (e.g. "minecraft:dirt" -> "minecraft:dark_oak_planks") */
+    public Map<String, String> blockReplacements = new LinkedHashMap<>();
+
+    // --- Team Export Roster (Excel & Google Sheets only) ---
+    public List<String> teamRoster = new ArrayList<>();
 
     // --- Extra Convenience Features (ALL OFF by default per user preference) ---
     public boolean extraLayerProgressHud = false;
     public boolean extraAutoAdvanceLayer = false;
-    public boolean extraContainerHighlight = false;
+    public boolean extraContainerHighlight = true;
     public boolean extraLocateMissingEnabled = false;
 
     // --- Voxy LOD Integration (renders schematics & checks blocks in Voxy LOD chunks) ---
@@ -140,6 +173,12 @@ public class FlowConfig {
                     if (loaded.materialHudPosition == null) {
                         loaded.materialHudPosition = HudPosition.TOP_RIGHT;
                     }
+                    if (loaded.blockReplacements == null) {
+                        loaded.blockReplacements = new LinkedHashMap<>();
+                    }
+                    if (loaded.teamRoster == null) {
+                        loaded.teamRoster = new ArrayList<>();
+                    }
                     loaded.clampValues();
                     return loaded;
                 }
@@ -156,10 +195,14 @@ public class FlowConfig {
         this.rebuildFrameBudgetMs = Math.max(1, Math.min(20, this.rebuildFrameBudgetMs));
         this.maxImmediateChunksPerFrame = Math.max(1, Math.min(64, this.maxImmediateChunksPerFrame));
         this.blockEntityRenderDistanceBlocks = Math.max(0, Math.min(256, this.blockEntityRenderDistanceBlocks));
-        this.materialHudMaxRows = Math.max(3, Math.min(30, this.materialHudMaxRows));
+        this.materialHudMaxRows = Math.max(3, Math.min(25, this.materialHudMaxRows));
         this.materialHudOpacity = Math.max(0.15f, Math.min(1.0f, this.materialHudOpacity));
         this.manualWorldProfile = Math.max(0, Math.min(5, this.manualWorldProfile));
         this.voxyLodRenderDistanceChunks = Math.max(8, Math.min(96, this.voxyLodRenderDistanceChunks));
+        this.chestFinderRange = Math.max(16, Math.min(256, this.chestFinderRange));
+        this.chestFinderGlowStrength = Math.max(10, Math.min(100, this.chestFinderGlowStrength));
+        this.verifierRange = Math.max(8, Math.min(128, this.verifierRange));
+        this.verifierMaxBoxes = Math.max(100, Math.min(10000, this.verifierMaxBoxes));
     }
 
     public void save() {

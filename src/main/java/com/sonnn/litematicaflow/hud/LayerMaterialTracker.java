@@ -33,15 +33,18 @@ import net.minecraft.world.level.block.state.BlockState;
 
 import com.sonnn.litematicaflow.compat.VoxyBridge;
 import com.sonnn.litematicaflow.config.FlowConfig;
+import com.sonnn.litematicaflow.storage.ItemPalette;
+import com.sonnn.litematicaflow.storage.StorageIndex;
 
 /**
- * Tracks materials required for the currently selected Litematica layer / layer range,
- * player inventory counts, overall layer completion progress, and nearest missing/wrong block.
+ * Tracks materials required for the currently selected Litematica layer / layer range (or whole schematic),
+ * player inventory counts, consistent palette colors for HUD/chest/slot matching, pagination,
+ * overall completion progress, and nearest missing/wrong block.
  */
 public final class LayerMaterialTracker {
     private static final LayerMaterialTracker INSTANCE = new LayerMaterialTracker();
 
-    public record MaterialEntry(Item item, ItemStack icon, int totalInLayer, int missingInLayer, int inInventory) {}
+    public record MaterialEntry(Item item, ItemStack icon, int totalInLayer, int missingInLayer, int inInventory, int color) {}
 
     public record NearestMissing(BlockPos pos, BlockState expectedState, double distance) {}
 
@@ -53,6 +56,7 @@ public final class LayerMaterialTracker {
     private String layerSummaryLabel = "";
     private NearestMissing nearestMissing = null;
 
+    private int page = 0;
     private int tickCounter = 0;
     private String lastLayerSignature = "";
     private boolean lastLayerWasIncomplete = false;
@@ -63,9 +67,47 @@ public final class LayerMaterialTracker {
         return INSTANCE;
     }
 
+    public int getPage() {
+        return this.page;
+    }
+
+    public int getTotalPages(int pageSize, boolean onlyMissing) {
+        int count = 0;
+        for (MaterialEntry e : this.entries) {
+            if (!onlyMissing || e.missingInLayer() > 0) {
+                count++;
+            }
+        }
+        return Math.max(1, (count + Math.max(1, pageSize) - 1) / Math.max(1, pageSize));
+    }
+
+    public void nextPage() {
+        FlowConfig cfg = FlowConfig.get();
+        int totalPages = getTotalPages(cfg.materialHudMaxRows, cfg.materialHudOnlyMissing);
+        this.page = (this.page + 1) % totalPages;
+    }
+
+    public void prevPage() {
+        FlowConfig cfg = FlowConfig.get();
+        int totalPages = getTotalPages(cfg.materialHudMaxRows, cfg.materialHudOnlyMissing);
+        this.page = (this.page - 1 + totalPages) % totalPages;
+    }
+
+    public void clampPage() {
+        FlowConfig cfg = FlowConfig.get();
+        int totalPages = getTotalPages(cfg.materialHudMaxRows, cfg.materialHudOnlyMissing);
+        if (this.page >= totalPages) {
+            this.page = totalPages - 1;
+        }
+        if (this.page < 0) {
+            this.page = 0;
+        }
+    }
+
     public void onClientTick(Minecraft mc) {
         FlowConfig cfg = FlowConfig.get();
         boolean needed = cfg.materialHudEnabled
+                || cfg.chestFinderEnabled
                 || cfg.extraLayerProgressHud
                 || cfg.extraAutoAdvanceLayer
                 || cfg.extraContainerHighlight
@@ -81,6 +123,7 @@ public final class LayerMaterialTracker {
         if (layerChanged) {
             this.lastLayerSignature = sig;
             this.lastLayerWasIncomplete = false;
+            this.page = 0;
             this.tickCounter = 0;
         }
 
@@ -176,8 +219,7 @@ public final class LayerMaterialTracker {
         BlockPos bestPos = null;
         BlockState bestState = null;
 
-        // Safety cap so gigantic ALL-mode schematics never stall a tick
-        final int maxVisitedBlocks = 160_000;
+        final int maxVisitedBlocks = 200_000;
         int visited = 0;
         BlockPos.MutableBlockPos cursor = new BlockPos.MutableBlockPos();
         FlowConfig cfg = FlowConfig.get();
@@ -199,7 +241,6 @@ public final class LayerMaterialTracker {
                     int maxY = Math.max(box.getPos1().getY(), box.getPos2().getY());
                     int maxZ = Math.max(box.getPos1().getZ(), box.getPos2().getZ());
 
-                    // Clamp iteration box to the active LayerRange using MaLiLib's built-in clamping!
                     IntBoundingBox clamped = range.getClampedRenderBoundingBox(
                             new IntBoundingBox(minX, minY, minZ, maxX, maxY, maxZ));
                     if (clamped == null) {
@@ -281,7 +322,8 @@ public final class LayerMaterialTracker {
                 missingSet.add(item);
             }
             int inInv = invCounts.getOrDefault(item, 0);
-            result.add(new MaterialEntry(item, new ItemStack(item), total, missing, inInv));
+            int color = ItemPalette.colorForId(StorageIndex.itemId(item));
+            result.add(new MaterialEntry(item, new ItemStack(item), total, missing, inInv, color));
         }
 
         result.sort(Comparator.comparingInt(MaterialEntry::missingInLayer).reversed()
@@ -295,6 +337,7 @@ public final class LayerMaterialTracker {
         this.nearestMissing = (bestPos != null && bestState != null)
                 ? new NearestMissing(bestPos, bestState, Math.sqrt(bestDistSq))
                 : null;
+        clampPage();
 
         // Optional Extra Feature: Auto-Advance to next layer on 100% completion
         boolean isCompleteNow = totalBlocks > 0 && correctBlocks >= totalBlocks;
@@ -320,6 +363,7 @@ public final class LayerMaterialTracker {
         this.totalBlocksInLayer = 0;
         this.correctBlocksInLayer = 0;
         this.nearestMissing = null;
+        this.page = 0;
     }
 
     private static Map<Item, Integer> countPlayerInventory(Inventory inv) {
@@ -328,7 +372,14 @@ public final class LayerMaterialTracker {
         for (int i = 0; i < size; i++) {
             ItemStack stack = inv.getItem(i);
             if (!stack.isEmpty()) {
+                StorageIndex.addStackCounts(new HashMap<>(), stack);
                 counts.merge(stack.getItem(), stack.getCount(), Integer::sum);
+                // Also count items inside shulker boxes/bundles carried in inventory
+                StorageIndex.forEachInside(stack, inner -> {
+                    if (!inner.isEmpty()) {
+                        counts.merge(inner.getItem(), inner.getCount(), Integer::sum);
+                    }
+                });
             }
         }
         return counts;
@@ -348,7 +399,7 @@ public final class LayerMaterialTracker {
             case LAYER_RANGE -> axis + "=" + range.getLayerRangeMin() + ".." + range.getLayerRangeMax();
             case ALL_BELOW -> axis + "<=" + range.getLayerBelow();
             case ALL_ABOVE -> axis + ">=" + range.getLayerAbove();
-            case ALL -> "ALL";
+            case ALL -> "whole schematic";
         };
     }
 }
