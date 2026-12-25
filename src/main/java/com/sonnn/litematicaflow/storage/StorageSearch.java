@@ -29,6 +29,7 @@ public final class StorageSearch {
     private boolean active = true;
     private Map<BlockPos, List<MatchEntry>> matches = Collections.emptyMap();
     private Map<String, Integer> activeItemColors = Collections.emptyMap();
+    private Integer enderChestMatchColor = null;
     private int refreshTicks = 0;
 
     private StorageSearch() {}
@@ -68,6 +69,10 @@ public final class StorageSearch {
         return this.activeItemColors.get(StorageIndex.itemId(stack));
     }
 
+    public Integer getEnderChestMatchColor() {
+        return this.enderChestMatchColor;
+    }
+
     public void onClientTick(Minecraft mc) {
         if (mc.level == null || mc.player == null) {
             this.matches = Collections.emptyMap();
@@ -99,6 +104,22 @@ public final class StorageSearch {
             }
         }
         this.activeItemColors = colorsOnly;
+
+        // Check remembered global Ender Chest contents for this server (always known once opened!)
+        String serverKey = StorageIndex.serverKey(mc);
+        Map<String, Integer> enderCounts = StorageIndex.getInstance().getEnderChestCounts(serverKey);
+        List<MatchEntry> enderMatches = new ArrayList<>();
+        if (!enderCounts.isEmpty() && !needed.isEmpty()) {
+            for (Map.Entry<String, MatchEntry> n : needed.entrySet()) {
+                if (enderCounts.getOrDefault(n.getKey(), 0) > 0) {
+                    enderMatches.add(n.getValue());
+                    if (enderMatches.size() >= 6) {
+                        break;
+                    }
+                }
+            }
+        }
+        this.enderChestMatchColor = enderMatches.isEmpty() ? null : enderMatches.getFirst().color();
 
         if (!this.active || !cfg.chestFinderEnabled || needed.isEmpty()) {
             this.matches = Collections.emptyMap();
@@ -141,7 +162,14 @@ public final class StorageSearch {
             StorageIndex.getInstance().remove(scope, stalePos);
         }
 
-        // 2. Client-side ItemFrames attached to containers (works even before opening the chest!)
+        // 2. Any placed Ender Chest in loaded chunks within range (uses global remembered Ender Chest contents!)
+        if (!enderMatches.isEmpty()) {
+            for (BlockPos ecPos : StorageIndex.getInstance().findLoadedEnderChests(mc, playerPos, range)) {
+                found.put(ecPos, new ArrayList<>(enderMatches));
+            }
+        }
+
+        // 3. Client-side ItemFrames attached to containers (works even before opening the chest!)
         if (cfg.chestFinderScanItemFrames) {
             for (Map.Entry<BlockPos, String> entry : StorageIndex.getInstance()
                     .scanContainerItemFrames(mc, playerPos, range).entrySet()) {

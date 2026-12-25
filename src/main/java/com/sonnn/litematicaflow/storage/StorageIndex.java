@@ -41,8 +41,11 @@ import net.minecraft.world.level.block.CrafterBlock;
 import net.minecraft.world.level.block.DecoratedPotBlock;
 import net.minecraft.world.level.block.EnderChestBlock;
 import net.minecraft.world.level.block.ShulkerBoxBlock;
+import net.minecraft.world.level.block.entity.BlockEntity;
+import net.minecraft.world.level.block.entity.EnderChestBlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.block.state.properties.ChestType;
+import net.minecraft.world.level.chunk.LevelChunk;
 import net.minecraft.world.phys.AABB;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -56,17 +59,20 @@ public final class StorageIndex {
     private static final Logger LOGGER = LoggerFactory.getLogger("LitematicaFlow-Storage");
     private static final Gson GSON = new GsonBuilder().create();
     private static final Type DATA_TYPE = new TypeToken<Map<String, Record>>() {}.getType();
+    private static final Type ENDER_TYPE = new TypeToken<Map<String, Map<String, Integer>>>() {}.getType();
     private static final int MAX_NESTED_DEPTH = 4;
 
     private static final StorageIndex INSTANCE = new StorageIndex();
 
     private final Map<String, Record> records = new LinkedHashMap<>();
+    private final Map<String, Map<String, Integer>> enderChestByServer = new LinkedHashMap<>();
     private final ExecutorService writer = Executors.newSingleThreadExecutor(r -> {
         Thread t = new Thread(r, "litematicaflow-storage-save");
         t.setDaemon(true);
         return t;
     });
     private final AtomicReference<Map<String, Record>> pendingSave = new AtomicReference<>();
+    private final AtomicReference<Map<String, Map<String, Integer>>> pendingEnderSave = new AtomicReference<>();
     private long revision = 0L;
 
     public static final class Record {
@@ -96,6 +102,10 @@ public final class StorageIndex {
         return FabricLoader.getInstance().getConfigDir().resolve("litematicaflow_storage.json");
     }
 
+    private static Path enderFilePath() {
+        return FabricLoader.getInstance().getConfigDir().resolve("litematicaflow_enderchest.json");
+    }
+
     public static String itemId(ItemStack stack) {
         return BuiltInRegistries.ITEM.getKey(stack.getItem()).toString();
     }
@@ -104,18 +114,22 @@ public final class StorageIndex {
         return BuiltInRegistries.ITEM.getKey(item).toString();
     }
 
+    public static String serverKey(Minecraft mc) {
+        if (mc.level == null) {
+            return "none";
+        }
+        if (mc.isLocalServer() && mc.getSingleplayerServer() != null) {
+            return "sp:" + mc.getSingleplayerServer().getWorldData().getLevelName();
+        }
+        ServerData data = mc.getCurrentServer();
+        return data != null ? "mp:" + data.ip.toLowerCase() : "mp:unknown";
+    }
+
     public static String currentScope(Minecraft mc) {
         if (mc.level == null) {
             return "none";
         }
-        String server;
-        if (mc.isLocalServer() && mc.getSingleplayerServer() != null) {
-            server = "sp:" + mc.getSingleplayerServer().getWorldData().getLevelName();
-        } else {
-            ServerData data = mc.getCurrentServer();
-            server = data != null ? "mp:" + data.ip.toLowerCase() : "mp:unknown";
-        }
-        return server + "|" + mc.level.dimension().identifier();
+        return serverKey(mc) + "|" + mc.level.dimension().identifier();
     }
 
     public static boolean isRecordable(Minecraft mc, BlockPos pos) {
@@ -239,6 +253,57 @@ public final class StorageIndex {
         }
     }
 
+    public void updateEnderChest(String serverKey, Map<String, Integer> counts) {
+        synchronized (this.enderChestByServer) {
+            if (counts.isEmpty()) {
+                this.enderChestByServer.remove(serverKey);
+            } else {
+                this.enderChestByServer.put(serverKey, new HashMap<>(counts));
+            }
+            this.revision++;
+            scheduleEnderSaveLocked();
+        }
+    }
+
+    public Map<String, Integer> getEnderChestCounts(String serverKey) {
+        synchronized (this.enderChestByServer) {
+            Map<String, Integer> counts = this.enderChestByServer.get(serverKey);
+            return counts != null ? new HashMap<>(counts) : Map.of();
+        }
+    }
+
+    /**
+     * Fast client-side scan of loaded chunks for placed Ender Chest block entities within range.
+     */
+    public List<BlockPos> findLoadedEnderChests(Minecraft mc, BlockPos center, int range) {
+        List<BlockPos> out = new ArrayList<>();
+        if (mc.level == null) {
+            return out;
+        }
+        int chunkRadius = Math.min(16, (range >> 4) + 1);
+        int pcx = center.getX() >> 4;
+        int pcz = center.getZ() >> 4;
+        double maxSq = (double) range * (double) range;
+
+        for (int cx = pcx - chunkRadius; cx <= pcx + chunkRadius; cx++) {
+            for (int cz = pcz - chunkRadius; cz <= pcz + chunkRadius; cz++) {
+                if (!mc.level.getChunkSource().hasChunk(cx, cz)) {
+                    continue;
+                }
+                LevelChunk chunk = mc.level.getChunk(cx, cz);
+                for (BlockEntity be : chunk.getBlockEntities().values()) {
+                    if (be instanceof EnderChestBlockEntity) {
+                        BlockPos pos = be.getBlockPos();
+                        if (pos.distSqr(center) <= maxSq) {
+                            out.add(pos.immutable());
+                        }
+                    }
+                }
+            }
+        }
+        return out;
+    }
+
     public List<Record> recordsInRange(String scope, BlockPos center, int range) {
         List<Record> out = new ArrayList<>();
         double maxSq = (double) range * (double) range;
@@ -301,6 +366,25 @@ public final class StorageIndex {
         } catch (Exception e) {
             LOGGER.warn("Failed to load storage index: {}", e.getMessage());
         }
+        loadEnderChest();
+    }
+
+    private void loadEnderChest() {
+        Path path = enderFilePath();
+        if (!Files.exists(path)) {
+            return;
+        }
+        try (BufferedReader reader = Files.newBufferedReader(path, StandardCharsets.UTF_8)) {
+            Map<String, Map<String, Integer>> loaded = GSON.fromJson(reader, ENDER_TYPE);
+            if (loaded != null) {
+                synchronized (this.enderChestByServer) {
+                    this.enderChestByServer.clear();
+                    this.enderChestByServer.putAll(loaded);
+                }
+            }
+        } catch (Exception e) {
+            LOGGER.warn("Failed to load ender chest index: {}", e.getMessage());
+        }
     }
 
     public void flush() {
@@ -309,6 +393,36 @@ public final class StorageIndex {
             snapshot = new LinkedHashMap<>(this.records);
         }
         writeSnapshot(snapshot);
+
+        Map<String, Map<String, Integer>> enderSnapshot;
+        synchronized (this.enderChestByServer) {
+            enderSnapshot = new LinkedHashMap<>(this.enderChestByServer);
+        }
+        writeJson(enderFilePath(), enderSnapshot);
+    }
+
+    private void scheduleEnderSaveLocked() {
+        Map<String, Map<String, Integer>> snapshot = new LinkedHashMap<>(this.enderChestByServer);
+        this.pendingEnderSave.set(snapshot);
+        this.writer.execute(() -> {
+            Map<String, Map<String, Integer>> latest = this.pendingEnderSave.getAndSet(null);
+            if (latest != null) {
+                writeJson(enderFilePath(), latest);
+            }
+        });
+    }
+
+    private static void writeJson(Path path, Object data) {
+        try {
+            Files.createDirectories(path.getParent());
+            Path tmp = path.resolveSibling(path.getFileName() + ".tmp");
+            try (BufferedWriter writer = Files.newBufferedWriter(tmp, StandardCharsets.UTF_8)) {
+                GSON.toJson(data, writer);
+            }
+            Files.move(tmp, path, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+        } catch (Exception e) {
+            LOGGER.warn("Failed to save {}: {}", path.getFileName(), e.getMessage());
+        }
     }
 
     private void scheduleSaveLocked() {

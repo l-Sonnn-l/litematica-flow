@@ -521,7 +521,7 @@ public class FlowConfigScreen extends Screen {
         int contentW = Math.min(410, this.width - contentX - 20);
         g.text(this.font, Component.translatable(this.activeTab.titleKey), contentX, 16, COL_TEXT, true);
         // Subtle pill badge showing version
-        String verTag = "v2.2.1 · 26.3";
+        String verTag = "v2.2.2 · 26.3";
         int verW = this.font.width(verTag) + 10;
         int vx = this.width - verW - 14;
         g.fill(vx, 12, vx + verW, 28, 0x2638BDF8);

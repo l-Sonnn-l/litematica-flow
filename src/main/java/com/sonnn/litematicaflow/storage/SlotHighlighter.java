@@ -3,6 +3,7 @@ package com.sonnn.litematicaflow.storage;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.world.inventory.Slot;
 import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.Items;
 
 import com.sonnn.litematicaflow.config.FlowConfig;
 
@@ -34,6 +35,18 @@ public final class SlotHighlighter {
             g.fill(x, y, x + 16, y + 16, fill);
             drawOutline(g, x - 1, y - 1, 18, 18, outline);
             return;
+        }
+
+        // Highlight Ender Chest item in inventory / container if remembered Ender Chest holds needed items!
+        if (stack.is(Items.ENDER_CHEST)) {
+            Integer ecColor = search.getEnderChestMatchColor();
+            if (ecColor != null) {
+                int fill = (0x44 << 24) | (ecColor & 0xFFFFFF);
+                int outline = 0xFF000000 | (ecColor & 0xFFFFFF);
+                g.fill(x, y, x + 16, y + 16, fill);
+                drawOutline(g, x - 1, y - 1, 18, 18, outline);
+                return;
+            }
         }
 
         // Check nested shulker boxes / bundles

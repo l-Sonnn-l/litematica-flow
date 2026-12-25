@@ -22,12 +22,14 @@ public final class ContainerObserver {
     private static final long PENDING_TIMEOUT_MS = 4000L;
     private static final int MAX_PENDING = 4;
 
-    private record Pending(BlockPos pos, long at) {}
+    private record Pending(BlockPos pos, boolean isEnderChest, long at) {}
 
     private static final ArrayDeque<Pending> PENDING = new ArrayDeque<>();
     private static AbstractContainerMenu activeMenu = null;
     private static BlockPos activePos = null;
     private static String activeScope = null;
+    private static String activeServerKey = null;
+    private static boolean activeIsEnderChest = false;
     private static int activeContainerSlots = 0;
     private static int liveSaveTicks = 0;
 
@@ -50,12 +52,13 @@ public final class ContainerObserver {
             return;
         }
 
-        BlockPos canonical = StorageIndex.canonicalPos(mc, pos);
+        boolean ender = StorageIndex.isEnderChest(mc, pos);
+        BlockPos canonical = ender ? pos.immutable() : StorageIndex.canonicalPos(mc, pos);
         PENDING.removeIf(p -> p.pos().equals(canonical));
         if (PENDING.size() >= MAX_PENDING) {
             PENDING.pollFirst();
         }
-        PENDING.addLast(new Pending(canonical, System.currentTimeMillis()));
+        PENDING.addLast(new Pending(canonical, ender, System.currentTimeMillis()));
     }
 
     public static void onClientTick(Minecraft mc) {
@@ -79,6 +82,8 @@ public final class ContainerObserver {
                         activeMenu = menu;
                         activePos = last.pos();
                         activeScope = StorageIndex.currentScope(mc);
+                        activeServerKey = StorageIndex.serverKey(mc);
+                        activeIsEnderChest = last.isEnderChest();
                         // Player inventory is always the last 36 slots (27 main + 9 hotbar)
                         activeContainerSlots = Math.max(0, menu.slots.size() - 36);
                         liveSaveTicks = 0;
@@ -114,7 +119,11 @@ public final class ContainerObserver {
             }
         }
         if (allowEmptyOverwrite || !counts.isEmpty()) {
-            StorageIndex.getInstance().update(activeScope, activePos, counts);
+            if (activeIsEnderChest && activeServerKey != null) {
+                StorageIndex.getInstance().updateEnderChest(activeServerKey, counts);
+            } else {
+                StorageIndex.getInstance().update(activeScope, activePos, counts);
+            }
         }
     }
 
@@ -122,6 +131,8 @@ public final class ContainerObserver {
         activeMenu = null;
         activePos = null;
         activeScope = null;
+        activeServerKey = null;
+        activeIsEnderChest = false;
         activeContainerSlots = 0;
         liveSaveTicks = 0;
     }
