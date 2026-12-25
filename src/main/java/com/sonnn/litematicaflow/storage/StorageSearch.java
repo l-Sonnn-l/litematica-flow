@@ -112,8 +112,16 @@ public final class StorageSearch {
         Map<BlockPos, List<MatchEntry>> found = new HashMap<>();
 
         // 1. Remembered opened containers in current world & server
+        List<BlockPos> staleToRemove = new ArrayList<>();
         for (StorageIndex.Record rec : StorageIndex.getInstance().recordsInRange(scope, playerPos, range)) {
             if (rec.counts == null) {
+                continue;
+            }
+            BlockPos recPos = rec.pos();
+            // If the chunk is loaded and the container (e.g. ender chest / shulker / chest) was broken,
+            // prune the stale record immediately so it never keeps glowing!
+            if (mc.level.getChunkSource().hasChunk(rec.x >> 4, rec.z >> 4) && !StorageIndex.isRecordable(mc, recPos)) {
+                staleToRemove.add(recPos);
                 continue;
             }
             List<MatchEntry> list = new ArrayList<>();
@@ -126,8 +134,11 @@ public final class StorageSearch {
                 }
             }
             if (!list.isEmpty()) {
-                found.put(rec.pos(), list);
+                found.put(recPos, list);
             }
+        }
+        for (BlockPos stalePos : staleToRemove) {
+            StorageIndex.getInstance().remove(scope, stalePos);
         }
 
         // 2. Client-side ItemFrames attached to containers (works even before opening the chest!)

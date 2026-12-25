@@ -229,6 +229,16 @@ public final class StorageIndex {
         }
     }
 
+    public void remove(String scope, BlockPos pos) {
+        String key = scope + "@" + pos.getX() + "," + pos.getY() + "," + pos.getZ();
+        synchronized (this.records) {
+            if (this.records.remove(key) != null) {
+                this.revision++;
+                scheduleSaveLocked();
+            }
+        }
+    }
+
     public List<Record> recordsInRange(String scope, BlockPos center, int range) {
         List<Record> out = new ArrayList<>();
         double maxSq = (double) range * (double) range;

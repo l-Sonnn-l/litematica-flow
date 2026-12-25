@@ -75,6 +75,11 @@ public final class StorageHighlightRenderer {
             if (items.isEmpty()) {
                 continue;
             }
+            // Instant frame-level check: if the container was just broken, stop rendering immediately
+            if (mc.level.getChunkSource().hasChunk(pos.getX() >> 4, pos.getZ() >> 4)
+                    && !StorageIndex.isRecordable(mc, pos)) {
+                continue;
+            }
             AABB box = shapeOf(mc, pos);
             drawGlow(box, items, strength, breathe);
 
